@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	tcredpanda "github.com/testcontainers/testcontainers-go/modules/redpanda"
 	"github.com/twmb/franz-go/pkg/kgo"
 
@@ -63,8 +65,9 @@ func TestConsumerCommitsAfterWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	metrics := ingest.NewMetrics(prometheus.NewRegistry())
 	run := func(db testdb.DB) (stop func()) {
-		c, err := ingest.NewConsumer([]string{broker}, ingest.NewWriter(db.Pool, ingest.NewApplier(testdb.AuthorKey), nil), slog.Default())
+		c, err := ingest.NewConsumer([]string{broker}, ingest.NewWriter(db.Pool, ingest.NewApplier(testdb.AuthorKey), nil, metrics, nil), slog.Default())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,6 +89,9 @@ func TestConsumerCommitsAfterWrite(t *testing.T) {
 	stop := run(first)
 	eventually(t, "first consumer", func() bool { return first.Int(t, `SELECT count(*) FROM analytics.events`) == 5 })
 	stop()
+	if n := testutil.ToFloat64(metrics.Dropped.WithLabelValues(ingest.DropMalformed)); n != 1 {
+		t.Fatalf("malformed dropped = %v", n)
+	}
 
 	produce(record("party.interaction", "chat_sent", 2, "u_ravi"))
 	second := testdb.New(t)

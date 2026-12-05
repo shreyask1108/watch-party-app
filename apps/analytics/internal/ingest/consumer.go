@@ -66,13 +66,15 @@ func (c *Consumer) process(ctx context.Context, records []*kgo.Record) {
 	for _, r := range records {
 		e, err := Parse(r.Value)
 		if err != nil {
+			c.writer.metrics.Dropped.WithLabelValues(DropMalformed).Inc()
 			c.log.Warn("skipping malformed event", "topic", r.Topic, "offset", r.Offset, "err", err)
 			continue
 		}
 		events = append(events, e)
 	}
+	events = c.writer.Filter(events)
 	for backoff := 100 * time.Millisecond; ; backoff = min(backoff*2, 10*time.Second) {
-		_, err := c.writer.Write(ctx, events)
+		_, err := c.writer.Store(ctx, events)
 		if err == nil {
 			break
 		}

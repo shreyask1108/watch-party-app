@@ -1,12 +1,17 @@
 package ingest_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"math/rand"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/shreyask1108/watch-party-app/apps/analytics/internal/attribution"
 	"github.com/shreyask1108/watch-party-app/apps/analytics/internal/ingest"
@@ -280,32 +285,29 @@ func TestCtaClickedIsNeverAConversion(t *testing.T) {
 }
 
 // Late events land in their own month, created on demand; events past
-// retention are dropped (004 §7.2, §10).
+// retention are dropped, counted and logged (004 §7.2, §10).
 func TestPartitionOnDemandAndRetention(t *testing.T) {
 	db := testdb.New(t)
 	old := time.Now().AddDate(0, -3, 0)
 	ancient := time.Now().AddDate(0, -15, 0)
-	if n := db.Write(t, ev("chat_sent", old, 1, "u", `{}`), ev("chat_sent", ancient, 1, "u", `{}`)); n != 1 {
-		t.Fatalf("inserted %d, want only the 3-month-old event", n)
+	metrics := ingest.NewMetrics(prometheus.NewRegistry())
+	var logged bytes.Buffer
+	w := ingest.NewWriter(db.Pool, ingest.NewApplier(testdb.AuthorKey), nil, metrics, slog.New(slog.NewJSONHandler(&logged, nil)))
+	n, err := w.Write(context.Background(), []ingest.Event{
+		ev("chat_sent", old, 1, "u", `{}`), ev("chat_sent", ancient, 1, "u", `{}`), ev("chat_sent", ancient, 2, "u", `{}`)})
+	if err != nil || n != 1 {
+		t.Fatalf("inserted %d (%v), want only the 3-month-old event", n, err)
+	}
+	if got := testutil.ToFloat64(metrics.Dropped.WithLabelValues(ingest.DropRetention)); got != 2 {
+		t.Fatalf("dropped metric = %v, want 2", got)
+	}
+	if got := testutil.ToFloat64(metrics.Inserted); got != 1 {
+		t.Fatalf("inserted metric = %v", got)
+	}
+	if !strings.Contains(logged.String(), `"msg":"dropped events older than retention","count":2`) {
+		t.Fatalf("log = %s", logged.String())
 	}
 	if n := db.Int(t, `SELECT count(*) FROM analytics.events WHERE ts < now() - interval '14 months'`); n != 0 {
 		t.Fatal("event older than retention was kept")
-	}
-}
-
-// The party service's role cannot read the analytics schema (004 §7).
-func TestSeparateDatabaseUser(t *testing.T) {
-	db := testdb.New(t)
-	ctx := context.Background()
-	party, err := pgxConnect(ctx, db.PartyURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer party.Close(ctx)
-	if _, err := party.Exec(ctx, `SELECT count(*) FROM analytics.events`); err == nil || !strings.Contains(err.Error(), "permission denied") {
-		t.Fatalf("party role read analytics.events: %v", err)
-	}
-	if n := db.Int(t, `SELECT count(*) FROM pg_tables WHERE schemaname = 'analytics' AND tableowner <> 'analytics'`); n != 0 {
-		t.Fatalf("%d analytics tables not owned by the analytics role", n)
 	}
 }

@@ -39,7 +39,7 @@ func Ev(typ string, ts time.Time, pid int64, uid, props string) ingest.Event {
 // Write applies events through the consumer's writer.
 func (db DB) Write(t *testing.T, events ...ingest.Event) int {
 	t.Helper()
-	n, err := ingest.NewWriter(db.Pool, ingest.NewApplier(AuthorKey), nil).Write(context.Background(), events)
+	n, err := ingest.NewWriter(db.Pool, ingest.NewApplier(AuthorKey), nil, nil, nil).Write(context.Background(), events)
 	if err != nil {
 		t.Fatal(err)
 	}

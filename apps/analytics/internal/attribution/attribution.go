@@ -11,8 +11,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Lookback: subscriptions this recent are recomputed every run, because a
-// late touch event can still change their answer.
+// Lookback is the trailing window: every run recomputes all subscriptions
+// this recent, so a touch event that arrives late (Kafka lag, a replay) still
+// counts as long as it falls inside it. It covers the longest attribution
+// window (30d) plus a day of lag. Runs are idempotent: conversions are a pure
+// function of tables that dedupe on event_id, upserted per user and window.
 const Lookback = 31 * 24 * time.Hour
 
 // Windows are the reported attribution windows.

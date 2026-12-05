@@ -14,6 +14,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/shreyask1108/watch-party-app/apps/analytics/internal/admin"
 	"github.com/shreyask1108/watch-party-app/apps/analytics/internal/attribution"
 	"github.com/shreyask1108/watch-party-app/apps/analytics/internal/auth"
@@ -46,7 +50,9 @@ func main() {
 		os.Exit(1)
 	}
 	authorKey := envOr("FEEDBACK_AUTHOR_KEY", "dev-only-feedback-author-key-change-me")
-	writer := ingest.NewWriter(pool, ingest.NewApplier(authorKey), nil)
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	writer := ingest.NewWriter(pool, ingest.NewApplier(authorKey), nil, ingest.NewMetrics(reg), log)
 
 	if len(os.Args) > 1 && os.Args[1] == "rebuild" {
 		// Replay the raw log into fresh derived tables (004 §7.1).
@@ -111,8 +117,10 @@ func main() {
 	api := admin.New(admin.Config{Pool: pool, Verifier: verifier, Log: log})
 	addr := ":" + envOr("PORT", "8082")
 	srv := &http.Server{
-		Addr:              addr,
-		Handler:           httpapi.NewMux(api.Register),
+		Addr: addr,
+		Handler: httpapi.NewMux(api.Register, func(mux *http.ServeMux) {
+			mux.Handle("GET /metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {

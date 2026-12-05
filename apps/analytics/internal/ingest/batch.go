@@ -2,11 +2,13 @@ package ingest
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/shreyask1108/watch-party-app/apps/analytics/internal/store"
 )
@@ -16,30 +18,58 @@ type Writer struct {
 	pool    *pgxpool.Pool
 	applier *Applier
 	now     func() time.Time
+	metrics *Metrics
+	log     *slog.Logger
 
 	mu    sync.Mutex
 	known map[string]bool // partitions known to exist
 }
 
-func NewWriter(pool *pgxpool.Pool, applier *Applier, now func() time.Time) *Writer {
+// NewWriter: now, metrics and log may be nil (wall clock, unregistered
+// counters, the default logger).
+func NewWriter(pool *pgxpool.Pool, applier *Applier, now func() time.Time, metrics *Metrics, log *slog.Logger) *Writer {
 	if now == nil {
 		now = time.Now
 	}
-	return &Writer{pool: pool, applier: applier, now: now, known: map[string]bool{}}
+	if metrics == nil {
+		metrics = NewMetrics(prometheus.NewRegistry())
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Writer{pool: pool, applier: applier, now: now, metrics: metrics, log: log, known: map[string]bool{}}
 }
 
-// Write inserts a batch in one transaction and returns how many events were
-// new. Events older than the retention window are skipped: their partition
-// is gone (004 §10). On error nothing is written, and the caller retries the
-// same batch.
+// Write filters a batch (Filter) and stores it (Store).
 func (w *Writer) Write(ctx context.Context, events []Event) (int, error) {
+	return w.Store(ctx, w.Filter(events))
+}
+
+// Filter drops events older than the retention window: their partition is
+// gone (004 §10). Each is counted on analytics_events_dropped_total and
+// logged. Call it once per batch, before any retry.
+func (w *Writer) Filter(events []Event) []Event {
 	cutoff := store.RetentionCutoff(w.now())
 	keep := events[:0:0]
+	var old []Event
 	for _, e := range events {
-		if !e.Ts.Before(cutoff) {
+		if e.Ts.Before(cutoff) {
+			old = append(old, e)
+		} else {
 			keep = append(keep, e)
 		}
 	}
+	if len(old) > 0 {
+		w.metrics.Dropped.WithLabelValues(DropRetention).Add(float64(len(old)))
+		w.log.Warn("dropped events older than retention", "count", len(old),
+			"oldest", old[0].Ts, "cutoff", cutoff, "first_type", old[0].Type)
+	}
+	return keep
+}
+
+// Store inserts a batch in one transaction and returns how many events were
+// new. On error nothing is written, and the caller retries the same batch.
+func (w *Writer) Store(ctx context.Context, keep []Event) (int, error) {
 	if err := w.ensurePartitions(ctx, keep); err != nil {
 		return 0, err
 	}
@@ -57,6 +87,9 @@ func (w *Writer) Write(ctx context.Context, events []Event) (int, error) {
 		}
 		return nil
 	})
+	if err == nil {
+		w.metrics.Inserted.Add(float64(inserted))
+	}
 	return inserted, err
 }
 
