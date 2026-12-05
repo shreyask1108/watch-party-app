@@ -47,8 +47,31 @@ participant at finalize; feedback stored under an HMAC `author_key`;
 `conversions.touch_at`; attribution recomputing the last 31 days.
 
 ## Clarifications made during implementation
-Where the spec was silent. For review in the PR; to be folded into
-004/003/005 once approved.
+Where the spec was silent. Reviewed in PR #9: decisions 1–5 (retention
+drop, order-independence, null vs 0, audit failure → 503, `clientReported`
+funnel stage) approved with conditions, and written into 004 §7.1/§7.2/
+§8.1/§8.3/§10/§11, 003 §8 and 005 §8c, with the order rules, the watch-time
+rules and empty time-series buckets that go with them. The rest below stays
+recorded here as implementation detail.
+
+**Conditions of the approval, done**
+- Dropped events are logged per batch and counted on
+  `analytics_events_dropped_total{reason="retention"|"malformed"}`, served
+  on the analytics service's `/metrics`; counted once per batch even when
+  the batch write is retried
+- Attribution re-scans a trailing 31-day window, so a late touch inside it
+  is counted on the next run; re-running or replaying (same `event_id`)
+  leaves conversions unchanged. Tests for both
+- The party service connects as a least-privilege `party` role created by
+  the same setup script as the analytics role (`infra/postgres/init.sql`,
+  run by the one-shot `db-init`): no superuser, owns `public` and
+  `identity_mock`, may create schemas (its V3 migration does), no grants on
+  `analytics`. The script also hands over objects a superuser created in an
+  older local volume. Tests run that same script with psql and check the
+  role is refused on every `analytics` table; CI checks the running stack's
+  party service connects as it and is refused
+- The web's `ABANDONED` copy now reads "Nobody joined" / "Nobody joined, so
+  it closed" (005 §5.1/§8.8)
 
 **Consumer (004 §7.2)**
 - **Retention at the door.** An event older than the 13-month window is
@@ -110,14 +133,9 @@ Where the spec was silent. For review in the PR; to be folded into
   `sessionStorage`. `VITE_GRAFANA_URL` defaults to `http://localhost:3000`
 
 **Infra**
-- `infra/postgres/analytics-init.sql`, run by the one-shot
-  `analytics-db-init` compose service as the superuser, creates the
-  `analytics` role and the schema it owns (idempotent); the analytics
-  service creates its own tables. Tests run the same bootstrap and check a
-  separate non-superuser role is refused. In compose the party service
-  still connects as the Postgres superuser (pre-existing), which no grant
-  can restrict; giving it a non-superuser role is outside this plan
+- See the conditions above: one idempotent `init.sql` for both service
+  roles; the analytics service creates its own tables
 
 ## Gaps found
-- Plan 008 follow-up still open, outside this plan: the web's `ABANDONED`
-  copy is still "Everyone left" (005 §8.8 now says nobody joined)
+- Closed in this PR: the web's `ABANDONED` copy (plan 008 follow-up) and
+  the party service connecting as the Postgres superuser
