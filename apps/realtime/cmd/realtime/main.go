@@ -90,8 +90,11 @@ func main() {
 		}
 	}()
 
-	// Graceful drain with RECONNECT_HINT is plan 007.
 	<-ctx.Done()
+	// Graceful drain (002 §11): readyz fails, sockets get RECONNECT_HINT and
+	// up to 35s to move, the rest close 1012, sweeper locks are released.
+	slog.Info("draining")
+	node.Drain(context.Background())
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {

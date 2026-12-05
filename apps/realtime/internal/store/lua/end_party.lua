@@ -1,6 +1,7 @@
 -- End a party (specs/technical/002-realtime-service.md §9). Party keys only: the
 -- caller ZREMs the party from the timer sets afterwards (000 §6).
 -- KEYS[1] party:{pid}:state  KEYS[2] party:{pid}:members  KEYS[3] party:{pid}:profiles
+-- KEYS[4] party:{pid}:watched
 -- ARGV[1] user_id, or '' for a system end  ARGV[2] shortened TTL seconds
 -- Returns {'OK', HGETALL state...} or {error code}.
 local state = KEYS[1]

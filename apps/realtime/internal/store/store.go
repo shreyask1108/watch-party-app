@@ -130,25 +130,27 @@ func (s *Store) RedeemTicket(ctx context.Context, ticket string) (Ticket, error)
 	return t, nil
 }
 
-// Connect marks the member connected and records their profile (002 §2 steps 4–5).
-func (s *Store) Connect(ctx context.Context, t Ticket) error {
+// Connect marks the member connected and records their profile (002 §2 steps
+// 4–5). previous is the member's status before: CONNECTED or BUFFERING means
+// another tab on the same device may still hold a socket.
+func (s *Store) Connect(ctx context.Context, t Ticket) (previous string, err error) {
 	res, err := connectScript.Run(ctx, s.rdb,
 		[]string{stateKey(t.Pid), membersKey(t.Pid), profilesKey(t.Pid)},
 		t.UserId, t.DeviceId, t.DisplayName, int64(PartyTTL.Seconds())).StringSlice()
 	if err != nil {
-		return err
+		return "", err
 	}
 	switch res[0] {
 	case "OK":
 	case "NO_STATE", "NOT_MEMBER":
-		return ErrNotMember
+		return "", ErrNotMember
 	case "DEVICE_MISMATCH":
-		return ErrDeviceMismatch
+		return "", ErrDeviceMismatch
 	default:
-		return fmt.Errorf("connect.lua returned %q", res[0])
+		return "", fmt.Errorf("connect.lua returned %q", res[0])
 	}
 	// Outside the script: the timer set lives on another slot (000 §6).
-	return s.rdb.ZRem(ctx, seatReconnect, t.Pid+":"+t.UserId).Err()
+	return res[1], s.rdb.ZRem(ctx, seatReconnect, seatEntry(t.Pid, t.UserId)).Err()
 }
 
 // Snapshot is everything SNAPSHOT needs from Redis, read in one round trip.
@@ -325,7 +327,7 @@ func (s *Store) Kick(ctx context.Context, pid, hostId, target string) (string, e
 	if len(res) > 1 {
 		name = res[1]
 	}
-	return name, s.rdb.ZRem(ctx, seatReconnect, pid+":"+target).Err()
+	return name, s.rdb.ZRem(ctx, seatReconnect, seatEntry(pid, target)).Err()
 }
 
 // Live is what every STATE carries: the state and the current title's
@@ -391,7 +393,7 @@ type Ended struct {
 // separate commands (002 §9, 000 §6). userId "" is a system end.
 func (s *Store) EndParty(ctx context.Context, pid, userId string) (Ended, error) {
 	fields, err := runScript(ctx, s.rdb, endPartyScript,
-		[]string{stateKey(pid), membersKey(pid), profilesKey(pid)},
+		[]string{stateKey(pid), membersKey(pid), profilesKey(pid), watchedKey(pid)},
 		userId, int64(EndedTTL.Seconds()))
 	if err != nil {
 		return Ended{}, err

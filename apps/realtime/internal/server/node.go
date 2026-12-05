@@ -8,8 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -54,6 +57,21 @@ type Config struct {
 	ReactionWindow time.Duration
 	// ReactionsPerSecond is the per-user reaction limit (002 §6: 10/s).
 	ReactionsPerSecond int
+
+	// HeartbeatTimeout drops a silent socket: 3 missed 5s heartbeats (002 §7.1).
+	HeartbeatTimeout time.Duration
+	// SeatHold is how long a dropped participant keeps their seat (002 §7.2: 60s).
+	SeatHold time.Duration
+	// SweepInterval and SweepLock pace the sweepers (002 §8: every 5s, PX 4000).
+	SweepInterval time.Duration
+	SweepLock     time.Duration
+	// DrainHintSpread bounds RECONNECT_HINT afterMs; DrainWait is how long a
+	// drain waits for sockets to leave before closing the rest (002 §11: 30s, 35s).
+	DrainHintSpread time.Duration
+	DrainWait       time.Duration
+	// Now overrides server time (epoch ms) for timers and watch time. Tests
+	// use it to move time; production leaves it nil for the Redis-synced clock.
+	Now func() int64
 }
 
 func (c *Config) defaults() {
@@ -81,6 +99,24 @@ func (c *Config) defaults() {
 	if c.Events == nil {
 		c.Events = events.Nop{}
 	}
+	if c.HeartbeatTimeout == 0 {
+		c.HeartbeatTimeout = 15 * time.Second
+	}
+	if c.SeatHold == 0 {
+		c.SeatHold = store.SeatHold
+	}
+	if c.SweepInterval == 0 {
+		c.SweepInterval = 5 * time.Second
+	}
+	if c.SweepLock == 0 {
+		c.SweepLock = 4 * time.Second
+	}
+	if c.DrainHintSpread == 0 {
+		c.DrainHintSpread = 30 * time.Second
+	}
+	if c.DrainWait == 0 {
+		c.DrainWait = 35 * time.Second
+	}
 }
 
 // maxMessageBytes bounds a client frame; the largest legitimate one is CHAT.
@@ -94,11 +130,18 @@ type Node struct {
 	clock   *clock
 	log     *slog.Logger
 	react   *reactions
+	// token identifies this node's sweeper locks.
+	token    string
+	sweepers []sweeper
+	draining atomic.Bool
 
 	// bg carries work that outlives a socket, such as finalize retries.
 	bg     context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+	// handlers counts running ServeWS calls, so Close lets their disconnect
+	// writes finish rather than cutting them off half done.
+	handlers sync.WaitGroup
 }
 
 func New(cfg Config) *Node {
@@ -113,7 +156,9 @@ func New(cfg Config) *Node {
 		log:     cfg.Log,
 		bg:      bg,
 		cancel:  cancel,
+		token:   strconv.FormatUint(rand.Uint64(), 36),
 	}
+	n.sweepers = []sweeper{{name: "seats", run: n.sweepSeats}}
 	n.react = newReactions(cfg.ReactionWindow, func(pid string, m protocol.ReactionsMessage) { n.publish(n.bg, pid, m) })
 	return n
 }
@@ -127,6 +172,9 @@ func (n *Node) Start() {
 		n.hub.run(n.bg, n.delivered, func(err error) { n.log.Warn("pubsub", "err", err) })
 	})
 	n.goBackground(func() { n.every(n.cfg.RebroadcastInterval, n.rebroadcast) })
+	for _, s := range n.sweepers {
+		n.goBackground(func() { n.every(n.cfg.SweepInterval, func(ctx context.Context) { n.sweep(ctx, s) }) })
+	}
 	n.goBackground(func() {
 		n.every(n.cfg.ClockSyncInterval, func(ctx context.Context) {
 			if err := n.clock.sync(ctx); err != nil {
@@ -136,9 +184,19 @@ func (n *Node) Start() {
 	})
 }
 
-// Close stops background work and the pub/sub connection. Sockets are left
-// to the HTTP server's shutdown.
+// handlerGrace bounds how long Close waits for socket handlers to finish.
+const handlerGrace = 10 * time.Second
+
+// Close stops background work and the pub/sub connection, after giving
+// socket handlers that are already ending up to handlerGrace to finish.
+// Sockets are left to the HTTP server's shutdown or a prior Drain.
 func (n *Node) Close() {
+	done := make(chan struct{})
+	go func() { n.handlers.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(handlerGrace):
+	}
 	n.react.stop()
 	n.cancel()
 	_ = n.hub.close()
@@ -166,11 +224,25 @@ func (n *Node) every(d time.Duration, f func(context.Context)) {
 	}
 }
 
-// Ready reports whether this node can serve: Redis reachable (002 §11).
+// errDraining fails /readyz so the load balancer stops routing here (002 §11).
+var errDraining = errors.New("draining")
+
+// Ready reports whether this node can serve: Redis reachable, not draining (002 §11).
 func (n *Node) Ready(ctx context.Context) error {
+	if n.draining.Load() {
+		return errDraining
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	return n.store.Ping(ctx)
+}
+
+// now is server time in epoch ms (Config.Now in tests).
+func (n *Node) now() int64 {
+	if n.cfg.Now != nil {
+		return n.cfg.Now()
+	}
+	return n.clock.Now()
 }
 
 func (n *Node) MetricsHandler() http.Handler { return n.metrics.handler() }
@@ -207,10 +279,17 @@ func (n *Node) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 	ws.SetReadLimit(maxMessageBytes)
 	ctx := r.Context()
+	n.handlers.Add(1)
+	defer n.handlers.Done()
 
+	if n.draining.Load() {
+		_ = ws.Close(closeServiceRestart, "draining")
+		return
+	}
 	ticket, err := n.store.RedeemTicket(ctx, r.URL.Query().Get("ticket"))
+	previous := ""
 	if err == nil {
-		err = n.store.Connect(ctx, ticket)
+		previous, err = n.store.Connect(ctx, ticket)
 	}
 	switch {
 	case err == nil:
@@ -230,18 +309,35 @@ func (n *Node) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	c := newConn(n, ws, ticket)
+	c.lastBeat = n.now()
 	if err := n.hub.add(ctx, c); err != nil {
 		n.log.Warn("subscribe failed", "party", ticket.Pid, "err", err)
 		_ = ws.Close(websocket.StatusTryAgainLater, "unavailable")
 		return
 	}
 	n.metrics.connections.Inc()
+	c.liveness = time.AfterFunc(n.cfg.HeartbeatTimeout, c.drop)
 	defer func() {
+		c.liveness.Stop()
 		n.hub.remove(c)
 		n.metrics.connections.Dec()
 		c.close(websocket.StatusNormalClosure, "")
+		n.disconnected(c)
 	}()
 	go c.writeLoop()
+	// A drain that began while this socket was joining doesn't hold its seat.
+	if n.draining.Load() {
+		c.markEnding(endingDrain)
+		c.close(closeServiceRestart, "draining")
+		return
+	}
+	// Another tab on this device is replaced silently (002 §2). The notice
+	// reaches this socket too, which skips it.
+	if previous == "CONNECTED" || previous == "BUFFERING" {
+		c.selfHandoffs.Add(1)
+		n.publishTo(ctx, ticket.Pid, &Target{UserId: ticket.UserId, DeviceId: ticket.DeviceId},
+			protocol.ForceDisconnectMessage{Type: protocol.TypeForceDisconnect, Reason: protocol.ForceDisconnectHandoff})
+	}
 
 	snap, err := n.store.ReadSnapshot(ctx, ticket.Pid)
 	if err != nil {
@@ -259,6 +355,9 @@ func (n *Node) ServeWS(w http.ResponseWriter, r *http.Request) {
 		Content:      snap.Content,
 	}))
 	n.metrics.messagesOut.WithLabelValues(string(protocol.TypeSnapshot)).Inc()
+	c.isHost = ticket.UserId == snap.State.HostUserId
+	// Step 9: everyone already in the room learns of this arrival.
+	n.announce(ctx, ticket.Pid, protocol.PresenceEventJoined, snap.Participants, ticket.UserId)
 
 	for {
 		_, data, err := ws.Read(ctx)
