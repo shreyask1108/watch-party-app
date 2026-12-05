@@ -103,9 +103,13 @@ export interface SelectContentMessage {
 export interface EndPartyMessage {
   type: 'END_PARTY';
 }
+/**
+ * Host only. `muted` is absolute, never a toggle (002 §5).
+ */
 export interface MuteMessage {
   type: 'MUTE';
   userId: string;
+  muted: boolean;
 }
 export interface KickMessage {
   type: 'KICK';
