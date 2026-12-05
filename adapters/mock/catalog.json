@@ -1,0 +1,90 @@
+[
+  {
+    "id": "bbb",
+    "title": "Big Buck Bunny",
+    "type": "VOD",
+    "durationMs": 634584,
+    "posterUrl": "https://picsum.photos/seed/bbb/400/600",
+    "playbackUrl": "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
+    "partyEnabled": true,
+    "minAge": 0,
+    "regions": ["IN"]
+  },
+  {
+    "id": "sintel",
+    "title": "Sintel",
+    "type": "VOD",
+    "durationMs": 887983,
+    "posterUrl": "https://picsum.photos/seed/sintel/400/600",
+    "playbackUrl": "https://cdn.theoplayer.com/video/sintel/index.m3u8",
+    "partyEnabled": true,
+    "minAge": 13,
+    "regions": ["IN"]
+  },
+  {
+    "id": "tears-of-steel",
+    "title": "Tears of Steel",
+    "type": "VOD",
+    "durationMs": 734000,
+    "posterUrl": "https://picsum.photos/seed/tears-of-steel/400/600",
+    "playbackUrl": "https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8",
+    "partyEnabled": true,
+    "minAge": 18,
+    "regions": ["IN"]
+  },
+  {
+    "id": "elephants-dream",
+    "title": "Elephants Dream",
+    "type": "VOD",
+    "durationMs": 648000,
+    "posterUrl": "https://picsum.photos/seed/elephants-dream/400/600",
+    "playbackUrl": "https://playertest.longtailvideo.com/adaptive/elephants_dream_v4/index.m3u8",
+    "partyEnabled": false,
+    "minAge": 0,
+    "regions": ["IN"]
+  },
+  {
+    "id": "angel-one",
+    "title": "Angel One (1-minute test stream)",
+    "type": "VOD",
+    "durationMs": 60000,
+    "posterUrl": "https://picsum.photos/seed/angel-one/400/600",
+    "playbackUrl": "https://storage.googleapis.com/shaka-demo-assets/angel-one-hls/hls.m3u8",
+    "partyEnabled": true,
+    "minAge": 0,
+    "regions": ["IN"]
+  },
+  {
+    "id": "bipbop-advanced",
+    "title": "Bipbop Advanced (test stream)",
+    "type": "VOD",
+    "durationMs": 600000,
+    "posterUrl": "https://picsum.photos/seed/bipbop-advanced/400/600",
+    "playbackUrl": "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8",
+    "partyEnabled": true,
+    "minAge": 0,
+    "regions": ["IN"]
+  },
+  {
+    "id": "bipbop-16x9",
+    "title": "Bipbop 16x9 (30-minute test stream)",
+    "type": "VOD",
+    "durationMs": 1800045,
+    "posterUrl": "https://picsum.photos/seed/bipbop-16x9/400/600",
+    "playbackUrl": "https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_16x9/bipbop_16x9_variant.m3u8",
+    "partyEnabled": true,
+    "minAge": 0,
+    "regions": ["IN"]
+  },
+  {
+    "id": "dark-truths",
+    "title": "Dark Truths (test stream, US only)",
+    "type": "VOD",
+    "durationMs": 372333,
+    "posterUrl": "https://picsum.photos/seed/dark-truths/400/600",
+    "playbackUrl": "https://storage.googleapis.com/shaka-demo-assets/bbb-dark-truths-hls/hls.m3u8",
+    "partyEnabled": true,
+    "minAge": 0,
+    "regions": ["US"]
+  }
+]

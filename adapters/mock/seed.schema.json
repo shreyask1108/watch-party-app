@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://watch-party.local/mock-seed.schema.json",
+  "description": "Shape of the mock adapter seed data (specs/technical/003-party-service.md §10).",
+  "$defs": {
+    "Catalog": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "type", "durationMs", "posterUrl", "playbackUrl", "partyEnabled", "minAge", "regions"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+          "title": { "type": "string", "minLength": 1 },
+          "type": { "enum": ["VOD", "LIVE"] },
+          "durationMs": { "type": "integer", "minimum": 1 },
+          "posterUrl": { "type": "string", "pattern": "^https://" },
+          "playbackUrl": { "type": "string", "pattern": "^https://" },
+          "partyEnabled": { "type": "boolean" },
+          "minAge": { "type": "integer", "minimum": 0 },
+          "regions": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[A-Z]{2}$" } }
+        }
+      }
+    },
+    "Users": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["userId", "email", "displayName", "isSubscriber", "role", "inHoldout"],
+        "properties": {
+          "userId": { "type": "string", "pattern": "^u_[a-z0-9_]+$" },
+          "email": { "type": "string", "pattern": "^[^@]+@example\\.test$" },
+          "displayName": { "type": "string", "minLength": 1 },
+          "isSubscriber": { "type": "boolean" },
+          "role": { "enum": ["USER", "ADMIN"] },
+          "inHoldout": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

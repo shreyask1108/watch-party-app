@@ -1,0 +1,8 @@
+[
+  { "userId": "u_asha",  "email": "asha@example.test",  "displayName": "Asha",  "isSubscriber": true,  "role": "USER",  "inHoldout": false },
+  { "userId": "u_ravi",  "email": "ravi@example.test",  "displayName": "Ravi",  "isSubscriber": true,  "role": "USER",  "inHoldout": false },
+  { "userId": "u_kabir", "email": "kabir@example.test", "displayName": "Kabir", "isSubscriber": false, "role": "USER",  "inHoldout": false },
+  { "userId": "u_meera", "email": "meera@example.test", "displayName": "Meera", "isSubscriber": false, "role": "USER",  "inHoldout": true },
+  { "userId": "u_dev",   "email": "dev@example.test",   "displayName": "Dev",   "isSubscriber": false, "role": "USER",  "inHoldout": true },
+  { "userId": "u_admin", "email": "admin@example.test", "displayName": "Admin", "isSubscriber": false, "role": "ADMIN", "inHoldout": false }
+]
