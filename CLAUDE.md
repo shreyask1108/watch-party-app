@@ -41,14 +41,46 @@ the source of truth, not any code that may exist.
   non-engineer could review. `specs/technical/` describes *how*.
 - Markdown only at the specs/plans layer — no code lives there.
 - Stack (decided in `specs/technical/000-architecture.md` §4):
-  web = React 18 + TypeScript + Vite; realtime = Go; party = Java 21 +
-  Spring Boot 3; Redis 7, Postgres 16, Redpanda (Kafka API) locally.
+  web = React 18 + TypeScript (strict) + Vite + Vitest; realtime and
+  analytics = Go; party = Java 21 + Spring Boot 3 (Gradle, Flyway);
+  Redis 7, Postgres 16, Redpanda (Kafka API) locally. Node 24 (`.nvmrc`),
+  npm workspaces at the repo root. Each Go app is its own module.
 - Shared message protocol lives in `packages/protocol/` and is the single
-  source of truth for all three apps.
+  source of truth for all three apps:
+  - `schema/protocol.schema.json` is authoritative. Each `$defs` name is
+    the type name in both languages
+  - TS types in `src/generated.ts` are generated — never hand-edit; run
+    `npm run generate -w @watch-party/protocol` after changing the schema
+  - Go types in `go/protocol.go` are hand-written; `go/protocol_test.go`
+    fails if they drift from the schema
+  - Add a fixture under `fixtures/client|server/<DefName>.json` for every
+    new message; both languages test against them
 - External dependencies (catalog, identity, entitlement, DRM) are mocked
   behind ports in `adapters/mock/`. Stub at the boundary, never inside
   logic — no `if (DEMO)` branches.
-- Per-app test commands: added to this file by plan 001.
+
+## Commands
+Run from the repo root unless a directory is given. CI runs all of these
+(`.github/workflows/ci.yml`).
+
+| Scope | Lint / typecheck | Test | Build |
+|---|---|---|---|
+| All TS workspaces | `npm run lint`, `npm run typecheck` | `npm test` | `npm run build` |
+| `apps/web` | `npm run lint -w @watch-party/web` | `npm test -w @watch-party/web` | `npm run build -w @watch-party/web` |
+| `packages/protocol` (TS) | `npm run lint -w @watch-party/protocol` | `npm test -w @watch-party/protocol` | — |
+| `packages/protocol/go` | `gofmt -l . && go vet ./...` | `go test -count=1 ./...` | — |
+| `apps/realtime`, `apps/analytics` | `gofmt -l . && go vet ./...` | `go test -count=1 ./...` | `go build ./...` |
+| `apps/party` | (javac `-Xlint:all -Werror`, part of build) | `./gradlew test` | `./gradlew build` |
+| `adapters/mock` | — | `npm test -w @watch-party/mock-adapters` | — |
+
+Go commands run inside the module's directory. Use `-count=1` for the
+protocol tests: they read files outside the module, which Go's test cache
+does not track.
+
+Run locally: `npm ci`, then
+`docker compose -f infra/docker-compose.yml up --build --wait`.
+Ports: web 5173, party 8080, realtime 8081, analytics 8082, Postgres 5432,
+Redis 6379, Redpanda (Kafka) 19092. Each service serves `GET /healthz`.
 
 ## Implementing a plan
 When asked to implement `plans/NNN-*.md`:
