@@ -1,9 +1,12 @@
 import type { Content, Participant, PartyState } from '@watch-party/protocol';
-import { act, cleanup, fireEvent, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initialRoom, type RoomState } from '../../store/room';
 import { graceLeftMs, RoomView, type RoomActions } from '../room/RoomView';
-import { fakeApi, renderWithRouter, resetStores } from './helpers';
+import { ApiError } from '../../api/http';
+import type { Api } from '../../app/api';
+import { useAuth } from '../../store/auth';
+import { fakeApi, nonSubscriber, renderWithRouter, resetStores, subscriber } from './helpers';
 
 afterEach(cleanup);
 beforeEach(() => resetStores());
@@ -41,7 +44,12 @@ function actions(): RoomActions {
   };
 }
 
-function show(r: RoomState, a = actions(), media = { positionMs: 30_000, durationMs: 600_000, autoplayMuted: false }) {
+function show(
+  r: RoomState,
+  a = actions(),
+  media = { positionMs: 30_000, durationMs: 600_000, autoplayMuted: false },
+  api: Api = fakeApi(),
+) {
   renderWithRouter(
     <RoomView
       room={r}
@@ -52,7 +60,7 @@ function show(r: RoomState, a = actions(), media = { positionMs: 30_000, duratio
       player={<div data-testid="video" />}
       actions={a}
     />,
-    fakeApi(),
+    api,
   );
   return a;
 }
@@ -337,3 +345,88 @@ function renderWithRouterReturn(r: RoomState) {
     fakeApi(),
   );
 }
+
+describe('content ended: rating and subscribe CTA (plan 009, 005 §8.7)', () => {
+  const ended = (isHost: boolean) => room(isHost, state('CONTENT_ENDED'), { partyId: '42' });
+  const showEnded = (isHost: boolean, api: Api) => show(ended(isHost), actions(), undefined, api);
+
+  it('everyone, host included, can rate 1–5 with an optional comment', async () => {
+    resetStores(subscriber);
+    const submitFeedback = vi.fn(() => Promise.resolve());
+    showEnded(true, fakeApi({ submitFeedback }));
+    const submit = screen.getByRole('button', { name: 'Submit' }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true); // a rating is required; the comment isn't
+    fireEvent.click(screen.getByRole('radio', { name: '4 stars' }));
+    fireEvent.change(screen.getByLabelText('Comment (optional)'), { target: { value: '  Loved it  ' } });
+    fireEvent.click(submit);
+    expect(await screen.findByText('Thanks for rating.')).toBeTruthy();
+    expect(submitFeedback).toHaveBeenCalledWith('42', { rating: 4, comment: 'Loved it' });
+    expect(screen.queryByRole('button', { name: 'Submit' })).toBeNull();
+    // The host's catalog picker entry point stays.
+    expect(screen.getByRole('button', { name: 'Pick something else' })).toBeTruthy();
+  });
+
+  it('no comment is sent when none was written; the comment is capped at 1000', async () => {
+    resetStores(nonSubscriber);
+    const submitFeedback = vi.fn(() => Promise.resolve());
+    showEnded(false, fakeApi({ submitFeedback }));
+    expect((screen.getByLabelText('Comment (optional)') as HTMLTextAreaElement).maxLength).toBe(1000);
+    fireEvent.click(screen.getByRole('radio', { name: '1 star' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(submitFeedback).toHaveBeenCalledWith('42', { rating: 1 }));
+  });
+
+  it('Skip hides the rating without sending anything', () => {
+    resetStores(subscriber);
+    const submitFeedback = vi.fn(() => Promise.resolve());
+    showEnded(false, fakeApi({ submitFeedback }));
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    expect(screen.queryByRole('radiogroup', { name: 'Rating' })).toBeNull();
+    expect(submitFeedback).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['FEEDBACK_CLOSED', 409, 'Rating for this party has closed'],
+    ['NOT_PARTICIPANT', 403, 'Only people in this party can rate it'],
+  ])('%s shows inline under the form', async (code, status, copy) => {
+    resetStores(subscriber);
+    showEnded(false, fakeApi({ submitFeedback: vi.fn(() => Promise.reject(new ApiError(status, code, 'x'))) }));
+    fireEvent.click(screen.getByRole('radio', { name: '5 stars' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(copy);
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeTruthy(); // the form stays
+  });
+
+  it('subscribers see no subscribe CTA and report nothing', () => {
+    resetStores(subscriber);
+    const reportCta = vi.fn(() => Promise.resolve());
+    showEnded(false, fakeApi({ reportCta }));
+    expect(screen.queryByText(/Subscribe to host your own parties/)).toBeNull();
+    expect(reportCta).not.toHaveBeenCalled();
+  });
+
+  it('non-subscribers: cta_shown once on render, cta_clicked on click, then "You\'re subscribed"', async () => {
+    resetStores(nonSubscriber);
+    const reportCta = vi.fn(() => Promise.resolve());
+    const subscribe = vi.fn(() => Promise.resolve({ isSubscriber: true }));
+    show(ended(false), actions(), undefined, fakeApi({ reportCta, subscribe }));
+    expect(screen.getByText('Liked watching together? Subscribe to host your own parties.')).toBeTruthy();
+    expect(reportCta).toHaveBeenCalledTimes(1);
+    expect(reportCta).toHaveBeenCalledWith({ surface: 'CONTENT_END', action: 'SHOWN', partyId: '42' });
+    fireEvent.click(screen.getByRole('button', { name: 'Subscribe' }));
+    expect(await screen.findByText("You're subscribed")).toBeTruthy();
+    expect(reportCta).toHaveBeenCalledTimes(2);
+    expect(reportCta).toHaveBeenLastCalledWith({ surface: 'CONTENT_END', action: 'CLICKED', partyId: '42' });
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(useAuth.getState().me?.isSubscriber).toBe(true);
+  });
+
+  it('a failed CTA report never gets in the way', async () => {
+    resetStores(nonSubscriber);
+    const reportCta = vi.fn(() => Promise.reject(new Error('offline')));
+    showEnded(false, fakeApi({ reportCta, subscribe: vi.fn(() => Promise.reject(new Error('down'))) }));
+    fireEvent.click(screen.getByRole('button', { name: 'Subscribe' }));
+    expect(await screen.findByText("Couldn't start your subscription. Please try again.")).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Subscribe' })).toBeTruthy();
+  });
+});

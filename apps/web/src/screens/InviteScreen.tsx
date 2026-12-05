@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ApiError } from '../api/http';
-import type { InvitePreview } from '../api/party';
+import { holdoutOf, type Holdout, type InvitePreview } from '../api/party';
 import { useApi } from '../app/api';
 import { STATUS_LABEL } from '../app/format';
 import { PrimaryButton, SecondaryButton } from '../components/Buttons';
@@ -25,6 +25,7 @@ export function InviteScreen() {
   const [preview, setPreview] = useState<InvitePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<{ label: string | null } | null>(null);
+  const [holdout, setHoldout] = useState<Holdout | null>(null);
   const [busy, setBusy] = useState(false);
   const autoJoined = useRef(false);
 
@@ -47,7 +48,10 @@ export function InviteScreen() {
         handOffTicket(preview.partyId, joined);
         navigate(`/party/${preview.partyId}`, { replace: true });
       } catch (e) {
-        if (e instanceof ApiError && e.code === 'DEVICE_CONFLICT') {
+        const held = holdoutOf(e);
+        if (held) {
+          setHoldout(held);
+        } else if (e instanceof ApiError && e.code === 'DEVICE_CONFLICT') {
           const label = e.body.deviceLabel;
           setConflict({ label: typeof label === 'string' ? label : null });
         } else {
@@ -75,6 +79,14 @@ export function InviteScreen() {
       void join(false);
     }
   }, [preview, signedIn, params, join]);
+
+  if (holdout) {
+    return (
+      <main className="center-page">
+        <HoldoutCard holdout={holdout} />
+      </main>
+    );
+  }
 
   return (
     <main className="center-page">
@@ -118,4 +130,47 @@ export function InviteScreen() {
       </section>
     </main>
   );
+}
+
+/**
+ * `403 HOLDOUT` (005 §6): the title instead of the party. Not an error, and
+ * no mention of an experiment.
+ */
+function HoldoutCard({ holdout }: { holdout: Holdout }) {
+  const { content, contentUrl } = holdout;
+  if (!content || !contentUrl) {
+    return (
+      <section className="card invite">
+        <h1>Find something to watch</h1>
+        <p>
+          <Link to="/" className="btn btn-primary">Browse titles</Link>
+        </p>
+      </section>
+    );
+  }
+  const label = `Watch ${content.title}`;
+  const local = sameOriginPath(contentUrl);
+  return (
+    <section className="card invite">
+      {content.posterUrl && <img className="title-poster" src={content.posterUrl} alt="" />}
+      <h1>{content.title} is available to watch</h1>
+      <p>
+        {local ? (
+          <Link to={local} state={{ content }} className="btn btn-primary">{label}</Link>
+        ) : (
+          <a href={contentUrl} className="btn btn-primary">{label}</a>
+        )}
+      </p>
+    </section>
+  );
+}
+
+/** The path of a same-origin URL, so the router can carry state; null otherwise. */
+function sameOriginPath(url: string): string | null {
+  try {
+    const u = new URL(url, window.location.href);
+    return u.origin === window.location.origin ? u.pathname + u.search : null;
+  } catch {
+    return null;
+  }
 }

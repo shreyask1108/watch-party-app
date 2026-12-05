@@ -54,6 +54,20 @@ export function joinErrorCopy(e: unknown, capacity?: number): string {
   }
 }
 
+/** Feedback refused (005 §9): shown inline under the rating form. */
+export function feedbackErrorCopy(e: unknown): string {
+  if (e instanceof NetworkError) return "Couldn't send your rating. Check your connection and try again.";
+  if (!(e instanceof ApiError)) return 'Something went wrong. Please try again.';
+  switch (e.code) {
+    case 'NOT_PARTICIPANT':
+      return 'Only people in this party can rate it';
+    case 'FEEDBACK_CLOSED':
+      return 'Rating for this party has closed';
+    default:
+      return e.message;
+  }
+}
+
 /** Home's recently-ended wording: the host's own history, first person (005 §5.1). */
 export const END_REASON_COPY: Record<EndReason, string> = {
   HOST_ENDED: 'You ended it',

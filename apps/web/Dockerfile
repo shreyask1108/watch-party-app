@@ -8,6 +8,9 @@ COPY adapters/mock/package.json adapters/mock/
 RUN npm ci --workspace @watch-party/web --include-workspace-root=false
 COPY packages/protocol/src packages/protocol/src
 COPY apps/web apps/web
+# The admin dashboard's Grafana link is baked in at build time (005 §8c).
+ARG VITE_GRAFANA_URL=http://localhost:3000
+ENV VITE_GRAFANA_URL=$VITE_GRAFANA_URL
 RUN npm run build -w @watch-party/web
 
 FROM nginx:1.29-alpine

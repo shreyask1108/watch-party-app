@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { vi } from 'vitest';
 import type { CatalogPage, Me, MyParties } from '../../api/party';
-import { ApiProvider, type Api } from '../../app/api';
+import { ApiProvider, type Api, type Metrics } from '../../app/api';
 import { AppRoutes } from '../../App';
 import { useAuth } from '../../store/auth';
 import { initialRoom, useRoom } from '../../store/room';
@@ -21,11 +21,24 @@ export const catalog: CatalogPage = {
   nextCursor: null,
 };
 
-export const emptyParties: MyParties = { open: [], createdToday: 0, recent: [] };
+export const emptyParties: MyParties = { open: [], createdToday: 0, recent: [], feedbackDue: [] };
+
+const unexpected = (name: string) => vi.fn(() => Promise.reject(new Error(`unexpected ${name}`)));
+
+/** Admin metrics; every endpoint rejects unless the test overrides it. */
+export function fakeMetrics(over: Partial<Metrics> = {}): Metrics {
+  return {
+    overview: unexpected('overview'),
+    timeseries: unexpected('timeseries'),
+    funnel: unexpected('funnel'),
+    conversion: unexpected('conversion'),
+    feedback: unexpected('feedback'),
+    ...over,
+  } as Metrics;
+}
 
 /** Every method rejects unless the test overrides it. */
 export function fakeApi(over: Partial<Api> = {}): Api {
-  const unexpected = (name: string) => vi.fn(() => Promise.reject(new Error(`unexpected ${name}`)));
   return {
     register: unexpected('register'),
     login: unexpected('login'),
@@ -39,6 +52,10 @@ export function fakeApi(over: Partial<Api> = {}): Api {
     chatHistory: vi.fn(() => Promise.resolve({ messages: [] })),
     leave: vi.fn(() => Promise.resolve()),
     playback: unexpected('playback'),
+    submitFeedback: unexpected('submitFeedback'),
+    reportCta: vi.fn(() => Promise.resolve()),
+    subscribe: unexpected('subscribe'),
+    metrics: fakeMetrics(),
     ...over,
   } as Api;
 }

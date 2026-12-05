@@ -11,6 +11,7 @@ import { ReactionBar, ReactionLayer } from '../../components/ReactionBar';
 import { StatusPill } from '../../components/StatusPill';
 import type { RoomState } from '../../store/room';
 import type { TrackList } from '../../sync/HlsPlayerAdapter';
+import { ContentEndedPanel } from './ContentEndedPanel';
 
 /** Drift under this reads as "in sync" (product target, 001 §7). */
 export const IN_SYNC_MS = 500;
@@ -237,10 +238,11 @@ function MainOverlay(props: { room: RoomState; isHost: boolean; hostName: string
       );
     case 'CONTENT_ENDED':
       return (
-        <div className="overlay">
+        <div className="overlay overlay-ended">
           <p>That&apos;s the end — {isHost ? 'you' : hostName} can pick something else or end the party.</p>
           {isHost &&
             (picking ? picker : <PrimaryButton onClick={() => setPicking(true)}>Pick something else</PrimaryButton>)}
+          <ContentEndedPanel partyId={room.partyId} />
         </div>
       );
     default:

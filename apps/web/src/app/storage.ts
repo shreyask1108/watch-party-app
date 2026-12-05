@@ -21,3 +21,22 @@ export function writeItem(key: string, value: string | null): void {
     else memory.set(key, value);
   }
 }
+
+const sessionMemory = new Map<string, string>();
+
+/** Session storage, same contract: this tab only, gone when it closes. */
+export function readSessionItem(key: string): string | null {
+  try {
+    return window.sessionStorage.getItem(key);
+  } catch {
+    return sessionMemory.get(key) ?? null;
+  }
+}
+
+export function writeSessionItem(key: string, value: string): void {
+  try {
+    window.sessionStorage.setItem(key, value);
+  } catch {
+    sessionMemory.set(key, value);
+  }
+}

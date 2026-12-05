@@ -22,7 +22,7 @@ describe('admin redirect (005 §2)', () => {
     resetStores(admin);
     renderApp(path, fakeApi());
     await waitFor(() => expect(where()).toBe('/admin'));
-    expect(screen.getByText('The admin dashboard arrives in a later update.')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Watch Party metrics' })).toBeTruthy();
   });
 
   it('a USER on /admin goes home', async () => {
@@ -55,7 +55,9 @@ describe('Home (005 §5)', () => {
     createdToday: 4,
     recent: (['HOST_ENDED', 'HOST_TIMEOUT', 'IDLE', 'ABANDONED'] as const).map((endReason, i) => ({
       partyId: `r${i}`, title: `Old ${i}`, endedAt: '2026-12-04T10:00:00Z', endReason, peakParticipants: 3,
+      feedbackOpen: false, rated: false,
     })),
+    feedbackDue: [],
   };
 
   it('null participantCount reads "— watching", 0 reads "0 watching"', async () => {
