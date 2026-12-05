@@ -187,9 +187,9 @@ func (s *Store) ExpireGrace(ctx context.Context, d Due, now int64) (Ended, bool,
 	return s.sweepEnd(ctx, graceDeadlines, d, "HOST_TIMEOUT", now, 0)
 }
 
-// ExpireIdle is the idle sweeper's action (002 §8): end ABANDONED if nobody
-// is in the room, or IDLE if the party has sat in CONTENT_ENDED with no
-// activity for idleAfter.
+// ExpireIdle is the idle sweeper's action (002 §8): with nobody in the room,
+// end ABANDONED if nobody ever entered, else IDLE; or IDLE if the party has
+// sat in CONTENT_ENDED with no activity for idleAfter.
 func (s *Store) ExpireIdle(ctx context.Context, d Due, now int64, idleAfter time.Duration) (Ended, bool, error) {
 	return s.sweepEnd(ctx, idleDeadlines, d, "IDLE", now, idleAfter.Milliseconds())
 }

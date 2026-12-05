@@ -84,8 +84,9 @@ func (n *Node) sweepContent(ctx context.Context, now int64) (int64, error) {
 	})
 }
 
-// sweepIdle ends parties nobody is in, or that have sat in CONTENT_ENDED
-// with no activity for IdleAfter (002 §8).
+// sweepIdle ends parties nobody is in (ABANDONED if nobody ever entered,
+// else IDLE), or that have sat in CONTENT_ENDED with no activity for
+// IdleAfter (002 §8).
 func (n *Node) sweepIdle(ctx context.Context, now int64) (int64, error) {
 	return n.sweepParties(ctx, now, n.store.DueIdle, func(d store.Due) error {
 		e, ok, err := n.store.ExpireIdle(ctx, d, now, n.cfg.IdleAfter)

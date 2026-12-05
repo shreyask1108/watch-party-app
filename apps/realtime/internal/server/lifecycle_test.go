@@ -437,8 +437,8 @@ func TestIdleAfterContentEnded(t *testing.T) {
 	eventually(t, "finalize", func() bool { return len(p.finalized(n)) == 1 })
 }
 
-// Idle (002 §8): a party nobody is in → ABANDONED. A member still JOINING
-// (seat claimed, never connected) is not in the room.
+// Idle (002 §8): a party nobody ever entered → ABANDONED. A member still
+// JOINING (seat claimed, never connected) is not in the room.
 func TestIdleEmptyPartyIsAbandoned(t *testing.T) {
 	clock := newFakeTime()
 	n := startNode(t, withFakeTime(clock))
@@ -487,5 +487,26 @@ func TestEndedSocketsCloseAfterLinger(t *testing.T) {
 	}
 	if p.state()["host_absent_since"] != "" {
 		t.Fatalf("host absence on an ended party: %v", p.state())
+	}
+}
+
+// Idle (002 §8): a room that emptied after people came is IDLE, not
+// ABANDONED: someone joined, then left.
+func TestIdleEmptiedPartyIsIdle(t *testing.T) {
+	clock := newFakeTime()
+	n := startNode(t, withFakeTime(clock))
+	p := seedParty(t, newRedis(t), "u_asha")
+	guest, _ := n.connect(t, p.join("u_kabir", "d1"))
+	guest.send(protocol.LeaveMessage{Type: protocol.TypeLeave})
+	eventually(t, "seat released", func() bool { return p.member("u_kabir") == "" })
+	p.rdb.ZAdd(context.Background(), "idle:deadlines", redisZ(float64(clock.now()), p.pid))
+
+	n.sweepNow("idle")
+	if p.state()["status"] != "ENDED" || p.state()["end_reason"] != "IDLE" {
+		t.Fatalf("emptied party: %v", p.state())
+	}
+	eventually(t, "finalize", func() bool { return len(p.finalized(n)) == 1 })
+	if f := p.finalized(n); f[0].reason != protocol.EndReasonIdle {
+		t.Fatalf("finalize = %+v", f[0])
 	}
 }

@@ -42,7 +42,9 @@ elseif mode == 'IDLE' then
     if presence ~= 'JOINING' then present = present + 1 end
   end
   if present == 0 then
-    reason = 'ABANDONED'
+    -- Every connect records a beat, so no beats means nobody ever entered:
+    -- ABANDONED. A room that emptied after people came is IDLE.
+    if redis.call('HLEN', KEYS[5]) == 0 then reason = 'ABANDONED' else reason = 'IDLE' end
   elseif f[1] == 'CONTENT_ENDED' then
     -- Activity: the title ending (its anchor), or the latest chat message.
     local last = tonumber(f[5]) or 0
