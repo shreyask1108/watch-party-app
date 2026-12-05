@@ -220,7 +220,7 @@ const STAGE_LABEL: Record<string, string> = {
   invite_opened: 'Invite opened',
   participant_joined: 'Joined a party',
   create_party_blocked: 'Create blocked',
-  cta_clicked: 'Subscribe CTA clicked (client-reported)',
+  cta_clicked: 'Subscribe CTA clicked',
   subscription_started: 'Subscribed',
 };
 
@@ -241,7 +241,11 @@ function FunnelStages({ funnel }: { funnel: Funnel }) {
     <ol className="funnel-stages">
       {funnel.stages.map((s) => (
         <li key={s.stage} className="funnel-stage">
-          <span className="bar-label">{STAGE_LABEL[s.stage] ?? s.stage}</span>
+          <span className="bar-label">
+            {STAGE_LABEL[s.stage] ?? s.stage}
+            {/* Counted from what the browser reported: never a conversion (004 §1.5, §8.3). */}
+            {s.clientReported === true && ' (client-reported)'}
+          </span>
           <span className="bar-track" aria-hidden>
             <span className="bar-fill" style={{ width: `${max > 0 ? (s.users / max) * 100 : 0}%` }} />
           </span>

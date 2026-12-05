@@ -35,7 +35,7 @@ const funnels: Record<string, Funnel> = {
   ] },
   blocked_creator: { funnel: 'blocked_creator', stages: [
     { stage: 'create_party_blocked', users: 900 },
-    { stage: 'cta_clicked', users: 300, fromPrevious: 0.333 },
+    { stage: 'cta_clicked', users: 300, fromPrevious: 0.333, clientReported: true },
     { stage: 'subscription_started', users: 90, fromPrevious: 0.3 },
   ] },
 };
