@@ -115,8 +115,7 @@ func (n *Node) handleSelectContent(ctx context.Context, c *conn, m *protocol.Sel
 		return
 	}
 	if !v.Ok {
-		// The validate reason (003 §11) is not a protocol error code; it goes in the message.
-		n.reject(c, protocol.ErrorInvalidCommand, "This title can't be played in a party: "+v.Reason+".", nil)
+		n.reject(c, protocol.ErrorInvalidCommand, contentRejection(v.Reason), nil)
 		return
 	}
 	// 3–4.
@@ -221,6 +220,24 @@ func (n *Node) send(c *conn, msg any) {
 	_ = json.Unmarshal(b, &head)
 	n.metrics.messagesOut.WithLabelValues(string(head.Type)).Inc()
 	c.enqueue(b)
+}
+
+// contentRejections maps a validate reason (003 §11) to the user-facing
+// message (002 §3.5). The reason itself never reaches the client.
+var contentRejections = map[string]string{
+	"SUBSCRIPTION_REQUIRED":     "A subscription is needed to choose a title.",
+	"CONTENT_NOT_FOUND":         "That title isn't available.",
+	"CONTENT_NOT_VOD":           "Live titles can't be watched in a party.",
+	"CONTENT_NOT_PARTY_ENABLED": "That title can't be watched in a party.",
+	"REGION_RESTRICTED":         "That title isn't available in your region.",
+	"AGE_RESTRICTED":            "That title is age-restricted.",
+}
+
+func contentRejection(reason string) string {
+	if m, ok := contentRejections[reason]; ok {
+		return m
+	}
+	return "That title can't be played right now."
 }
 
 func validAction(a protocol.CommandAction) bool {

@@ -323,7 +323,14 @@ func TestSelectContentRejections(t *testing.T) {
 	p.rdb.HSet(context.Background(), "party:{"+p.pid+"}:state", "status", "CONTENT_ENDED")
 	n.party.validate = partysvc.Validation{Ok: false, Reason: "CONTENT_NOT_PARTY_ENABLED"}
 	host.send(sel)
-	if e := expectErr(protocol.ErrorInvalidCommand); !strings.Contains(e.Message, "CONTENT_NOT_PARTY_ENABLED") {
+	if e := expectErr(protocol.ErrorInvalidCommand); e.Message != "That title can't be watched in a party." {
+		t.Fatalf("message = %q", e.Message)
+	}
+
+	// Unknown reasons never leak: a generic sentence instead (002 §1.4).
+	n.party.validate = partysvc.Validation{Ok: false, Reason: "java.lang.IllegalStateException: boom"}
+	host.send(sel)
+	if e := expectErr(protocol.ErrorInvalidCommand); e.Message != "That title can't be played right now." {
 		t.Fatalf("message = %q", e.Message)
 	}
 	if p.state()["content_id"] != "bbb" {
@@ -469,5 +476,23 @@ func TestSlowConsumerIsClosedAndOthersAreUnaffected(t *testing.T) {
 			t.Fatalf("close status = %d, want 4408", code)
 		}
 		break
+	}
+}
+
+// Every validate reason (003 §11) maps to a fixed user-facing message (002 §3.5).
+func TestContentRejectionMessages(t *testing.T) {
+	want := map[string]string{
+		"SUBSCRIPTION_REQUIRED":     "A subscription is needed to choose a title.",
+		"CONTENT_NOT_FOUND":         "That title isn't available.",
+		"CONTENT_NOT_VOD":           "Live titles can't be watched in a party.",
+		"CONTENT_NOT_PARTY_ENABLED": "That title can't be watched in a party.",
+		"REGION_RESTRICTED":         "That title isn't available in your region.",
+		"AGE_RESTRICTED":            "That title is age-restricted.",
+		"":                          "That title can't be played right now.",
+	}
+	for reason, msg := range want {
+		if got := contentRejection(reason); got != msg {
+			t.Errorf("%q → %q, want %q", reason, got, msg)
+		}
 	}
 }
