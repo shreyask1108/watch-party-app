@@ -36,6 +36,7 @@ export function fakeApi(over: Partial<Api> = {}): Api {
     invitePreview: unexpected('invitePreview'),
     join: unexpected('join'),
     reconnect: unexpected('reconnect'),
+    chatHistory: vi.fn(() => Promise.resolve({ messages: [] })),
     leave: vi.fn(() => Promise.resolve()),
     playback: unexpected('playback'),
     ...over,

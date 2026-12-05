@@ -1,4 +1,4 @@
-import type { ClientMessage, Participant, ServerMessage } from '@watch-party/protocol';
+import type { ChatMessage, ClientMessage, ErrorCode, Participant, ReactionId, ServerMessage } from '@watch-party/protocol';
 import { ApiError } from '../api/http';
 import type { Joined, ReconnectRequest } from '../api/party';
 import { WsClient, type ConnectionStatus, type SocketLike } from '../realtime/WsClient';
@@ -7,18 +7,29 @@ import type { Clock, Scheduler } from '../sync/clock';
 import { ClockSync } from '../sync/ClockSync';
 import type { PlayerPort } from '../sync/PlayerPort';
 import { SyncEngine } from '../sync/SyncEngine';
+import { addPending, appendMessage, codePoints, MAX_CHAT_CODE_POINTS, mergeSnapshot, prependHistory, setPending } from './chat';
 import { joinErrorCopy, wsErrorCopy } from './errors';
 
 /** Participants are capped at 720p; the host isn't (product spec §7). */
 export const PARTICIPANT_MAX_HEIGHT = 720;
 /** Bound on outstanding PINGs whose PONG never came (ClockSync times them out). */
 const MAX_PENDING_PINGS = 20;
+/** A send with no echo or error by now is shown as failed, with retry. */
+export const CHAT_SEND_TIMEOUT_MS = 10_000;
+/** "Load more" page size (002 §5). */
+export const CHAT_PAGE = 50;
+/** Floating glyphs per reaction id per frame; a big burst still reads as a burst. */
+export const MAX_BURSTS_PER_REACTION = 6;
+export const BURST_LIFETIME_MS = 2_000;
 
 export interface PartySessionDeps {
   api: {
     reconnect(partyId: string, req: ReconnectRequest): Promise<Joined>;
     playback(contentId: string): Promise<{ playbackUrl: string }>;
+    chatHistory(partyId: string, before: string | null): Promise<{ messages: ChatMessage[] }>;
   };
+  /** clientMsgId source; injectable for tests. */
+  newId?(): string;
   partyId: string;
   deviceId: string;
   deviceLabel: string;
@@ -54,6 +65,11 @@ export class PartySession {
   private stopped = false;
   /** Title the host last asked for, to place a rejection next to it (005 §9). */
   private pendingContentId: string | null = null;
+  /** CHAT that arrives before this connection's SNAPSHOT is applied waits here. */
+  private snapshotApplied = false;
+  private chatBuffer: ChatMessage[] = [];
+  private readonly sendTimers = new Map<string, number>();
+  private burstKey = 0;
 
   constructor(private readonly d: PartySessionDeps) {
     this.ticket = d.initialTicket;
@@ -77,6 +93,8 @@ export class PartySession {
     if (this.stopped) return;
     this.stopped = true;
     this.ws.stop();
+    for (const t of this.sendTimers.values()) this.d.clock.clearTimeout(t);
+    this.sendTimers.clear();
     this.unsubView?.();
     this.engine?.dispose();
     this.clockSync?.stop();
@@ -130,6 +148,111 @@ export class PartySession {
     this.d.store.set({ notice: null });
   }
 
+  // ---- Chat and reactions (002 §5, §6) ------------------------------------
+
+  /** Shown at once as pending; the server's echo (matched on clientMsgId) confirms it. */
+  sendChat(text: string): void {
+    const trimmed = text.trim();
+    if (!trimmed || codePoints(trimmed) > MAX_CHAT_CODE_POINTS || this.stopped) return;
+    const clientMsgId = this.d.newId?.() ?? crypto.randomUUID();
+    this.updateChat((log) => addPending(log, { clientMsgId, text: trimmed, status: 'sending', error: null }));
+    this.transmitChat(clientMsgId, trimmed);
+  }
+
+  /** Same clientMsgId: if the first attempt did land, the server drops the repeat. */
+  retryChat(clientMsgId: string): void {
+    const p = this.d.store.get().chat.pending.find((x) => x.clientMsgId === clientMsgId);
+    if (!p) return;
+    this.updateChat((log) => setPending(log, clientMsgId, 'sending', null));
+    this.transmitChat(clientMsgId, p.text);
+  }
+
+  async loadMoreChat(): Promise<void> {
+    const { chat, chatLoading } = this.d.store.get();
+    if (chatLoading) return;
+    this.d.store.set({ chatLoading: true });
+    try {
+      const page = await this.d.api.chatHistory(this.d.partyId, chat.messages[0]?.msgId ?? null);
+      this.d.store.set({
+        chat: prependHistory(this.d.store.get().chat, page.messages),
+        chatHasMore: page.messages.length === CHAT_PAGE,
+      });
+    } catch {
+      this.d.store.set({ notice: "Couldn't load earlier messages. Try again." });
+    } finally {
+      this.d.store.set({ chatLoading: false });
+    }
+  }
+
+  react(reaction: ReactionId): void {
+    this.send({ type: 'REACTION', reaction });
+  }
+
+  /** Absolute, never a toggle (002 §5). */
+  mute(userId: string, muted: boolean): void {
+    this.send({ type: 'MUTE', userId, muted });
+  }
+
+  kick(userId: string): void {
+    this.send({ type: 'KICK', userId });
+  }
+
+  private transmitChat(clientMsgId: string, text: string): void {
+    const old = this.sendTimers.get(clientMsgId);
+    if (old !== undefined) this.d.clock.clearTimeout(old);
+    if (!this.ws.send({ type: 'CHAT', clientMsgId, text })) {
+      this.updateChat((log) => setPending(log, clientMsgId, 'failed', 'Not sent — reconnecting'));
+      return;
+    }
+    this.sendTimers.set(
+      clientMsgId,
+      this.d.clock.setTimeout(() => {
+        this.sendTimers.delete(clientMsgId);
+        this.updateChat((log) => setPending(log, clientMsgId, 'failed', 'Not sent'));
+      }, CHAT_SEND_TIMEOUT_MS),
+    );
+  }
+
+  private updateChat(f: (log: RoomState['chat']) => RoomState['chat']): void {
+    this.d.store.set({ chat: f(this.d.store.get().chat) });
+  }
+
+  private confirmChat(msg: ChatMessage): void {
+    const timer = this.sendTimers.get(msg.clientMsgId);
+    if (timer !== undefined && msg.userId === this.d.store.get().you?.userId) {
+      this.d.clock.clearTimeout(timer);
+      this.sendTimers.delete(msg.clientMsgId);
+    }
+    this.updateChat((log) => appendMessage(log, msg, this.d.store.get().you?.userId ?? null));
+  }
+
+  private chatRejected(clientMsgId: string, code: ErrorCode, message: string): boolean {
+    if (!this.d.store.get().chat.pending.some((p) => p.clientMsgId === clientMsgId)) return false;
+    const timer = this.sendTimers.get(clientMsgId);
+    if (timer !== undefined) this.d.clock.clearTimeout(timer);
+    this.sendTimers.delete(clientMsgId);
+    const copy =
+      code === 'RATE_LIMITED' ? 'Slow down — try again in a moment'
+      : code === 'MUTED' ? "You're muted in this party"
+      : code === 'UNAVAILABLE' ? 'Not sent — try again'
+      : (wsErrorCopy(code, message) ?? 'Not sent');
+    this.updateChat((log) => setPending(log, clientMsgId, 'failed', copy));
+    return true;
+  }
+
+  private burst(counts: Partial<Record<ReactionId, number>>): void {
+    const added: RoomState['bursts'] = [];
+    for (const [reaction, n] of Object.entries(counts) as [ReactionId, number][]) {
+      for (let i = 0; i < Math.min(n, MAX_BURSTS_PER_REACTION); i++) added.push({ key: ++this.burstKey, reaction });
+    }
+    if (added.length === 0) return;
+    this.d.store.set({ bursts: [...this.d.store.get().bursts, ...added] });
+    const keys = new Set(added.map((b) => b.key));
+    this.d.clock.setTimeout(() => {
+      this.d.store.set({ bursts: this.d.store.get().bursts.filter((b) => !keys.has(b.key)) });
+    }, BURST_LIFETIME_MS);
+  }
+
   // ---- Tickets -------------------------------------------------------------
 
   private async ticketFor(): Promise<Joined> {
@@ -165,6 +288,8 @@ export class PartySession {
 
   private onStatus(s: ConnectionStatus): void {
     if (this.stopped && s !== 'stopped') return;
+    // A new connection gets a new SNAPSHOT; chat waits for it (plan 006).
+    if (s !== 'open') this.snapshotApplied = false;
     this.d.store.set({ connection: s });
   }
 
@@ -176,6 +301,11 @@ export class PartySession {
       case 'SNAPSHOT': {
         this.ensureEngine(m.you.isHost);
         this.engine?.applySnapshot(m.state);
+        const first = this.d.store.get().chat.messages.length === 0;
+        let chat = mergeSnapshot(this.d.store.get().chat, m.chat);
+        for (const msg of this.chatBuffer) chat = appendMessage(chat, msg, m.you.userId);
+        this.chatBuffer = [];
+        this.snapshotApplied = true;
         this.d.store.set({
           phase: 'live',
           you: m.you,
@@ -184,6 +314,9 @@ export class PartySession {
           content: m.content,
           lastSeq: m.state.seq,
           failure: null,
+          chat,
+          // Older history may exist if the snapshot's window was full.
+          chatHasMore: first ? m.chat.length === CHAT_PAGE : this.d.store.get().chatHasMore,
         });
         if (m.state.status === 'ENDED') this.ended(null);
         return;
@@ -208,7 +341,20 @@ export class PartySession {
       case 'PRESENCE':
         this.d.store.set({ participants: applyPresence(this.d.store.get().participants, m.event, m.participant) });
         return;
+      case 'CHAT': {
+        const msg: ChatMessage = {
+          msgId: m.msgId, clientMsgId: m.clientMsgId, userId: m.userId,
+          displayName: m.displayName, text: m.text, serverTs: m.serverTs,
+        };
+        if (!this.snapshotApplied) this.chatBuffer.push(msg);
+        else this.confirmChat(msg);
+        return;
+      }
+      case 'REACTIONS':
+        this.burst(m.counts);
+        return;
       case 'ERROR': {
+        if (m.ref !== undefined && this.chatRejected(m.ref, m.code, m.message)) return;
         if (m.ref !== undefined && /^\d+$/.test(m.ref)) this.engine?.commandRejected(Number(m.ref));
         if (m.code === 'PARTY_ENDED') {
           this.ended(null);
@@ -233,8 +379,7 @@ export class PartySession {
         else this.d.store.set({ phase: 'left' });
         return;
       default:
-        // CHAT, REACTIONS (plan 006); HOST_ABSENT, HOST_RETURNED (plans 007–008);
-        // RECONNECT_HINT is handled inside WsClient.
+        // HOST_ABSENT, HOST_RETURNED (plans 007–008); RECONNECT_HINT is handled inside WsClient.
         return;
     }
   }

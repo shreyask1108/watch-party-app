@@ -1,4 +1,4 @@
-import type { Content, PartyStatus } from '@watch-party/protocol';
+import type { ChatMessage, Content, PartyStatus } from '@watch-party/protocol';
 import { request, type Fetch } from './http';
 
 // Shapes from specs/technical/003-party-service.md.
@@ -164,6 +164,12 @@ export class PartyApi {
       token: this.token(),
       body: req,
     });
+  }
+
+  /** Older chat, oldest first; served by realtime through the same origin (002 §5). */
+  chatHistory(partyId: string, before: string | null): Promise<{ messages: ChatMessage[] }> {
+    const q = before ? `?before=${encodeURIComponent(before)}&limit=50` : '?limit=50';
+    return this.get(`/v1/parties/${partyId}/chat${q}`);
   }
 
   leave(partyId: string): Promise<void> {

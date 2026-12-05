@@ -1,4 +1,4 @@
-import type { Content, Participant, PartyState, ServerMessage } from '@watch-party/protocol';
+import type { ChatMessage, Content, Participant, PartyState, ServerMessage } from '@watch-party/protocol';
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../api/http';
 import type { Joined, ReconnectRequest } from '../../api/party';
@@ -43,11 +43,13 @@ type JoinImpl = (req: ReconnectRequest) => Promise<Joined>;
 
 const joined = (ticket: string): Joined => ({ wsUrl: 'ws://rt/ws', ticket, title: 'Friday night', inviteUrl: 'http://web/wp/CURRENT' });
 
-function setup(opts: { join?: JoinImpl; initialTicket?: boolean } = {}) {
+function setup(opts: { join?: JoinImpl; initialTicket?: boolean; history?: ChatMessage[] } = {}) {
   const clock = new FakeClock();
   const player = new FakePlayer(clock);
   const sockets: FakeSocket[] = [];
   const joins: ReconnectRequest[] = [];
+  const historyCalls: (string | null)[] = [];
+  let ids = 0;
   let room: RoomState = { ...initialRoom };
   const session = new PartySession({
     api: {
@@ -57,7 +59,12 @@ function setup(opts: { join?: JoinImpl; initialTicket?: boolean } = {}) {
         return joined(`t${joins.length}`);
       },
       playback: async (id) => ({ playbackUrl: `https://cdn/${id}.m3u8` }),
+      chatHistory: async (_pid, before) => {
+        historyCalls.push(before);
+        return { messages: opts.history ?? [] };
+      },
     },
+    newId: () => `cm${++ids}`,
     partyId: '42',
     deviceId: 'dev1',
     deviceLabel: 'Chrome on Mac',
@@ -79,7 +86,7 @@ function setup(opts: { join?: JoinImpl; initialTicket?: boolean } = {}) {
     s.onopen?.({});
     return s;
   };
-  return { clock, player, sockets, joins, session, open, room: () => room };
+  return { clock, player, sockets, joins, session, open, room: () => room, historyCalls };
 }
 
 const snapshot = (isHost: boolean, over: Partial<PartyState> = {}, content: Content | null = null): ServerMessage => ({
@@ -237,6 +244,117 @@ describe('PartySession', () => {
     expect(h.room().participants.find((p) => p.userId === 'u_kabir')?.ready).toBe(true);
     s.receive({ type: 'PRESENCE', event: 'LEFT', participant: person('u_kabir', { displayName: '' }) });
     expect(h.room().participants.map((p) => p.userId)).toEqual(['u_asha']);
+  });
+});
+
+const msg = (n: number, userId = 'u_asha', clientMsgId = `c${n}`): ChatMessage => ({
+  msgId: String(9000 + n), clientMsgId, userId, displayName: userId, text: `m${n}`, serverTs: n,
+});
+
+describe('PartySession chat and reactions', () => {
+  it('chat before the snapshot waits for it, then merges by msgId', async () => {
+    const h = setup();
+    const s = await h.open();
+    s.receive({ type: 'CHAT', ...msg(2) });
+    s.receive({ type: 'CHAT', ...msg(3) });
+    expect(h.room().chat.messages).toEqual([]);
+    s.receive({ ...snapshot(false), chat: [msg(1), msg(2)] } as ServerMessage);
+    expect(h.room().chat.messages.map((m) => m.msgId)).toEqual(['9001', '9002', '9003']);
+  });
+
+  it('a send shows as pending at once and the echo confirms it', async () => {
+    const h = setup();
+    const s = await h.open();
+    s.receive(snapshot(false));
+    h.session.sendChat('  hello  ');
+    expect(s.sent.at(-1)).toEqual({ type: 'CHAT', clientMsgId: 'cm1', text: 'hello' });
+    expect(h.room().chat.pending).toEqual([{ clientMsgId: 'cm1', text: 'hello', status: 'sending', error: null }]);
+    s.receive({ type: 'CHAT', ...msg(1, 'u_kabir', 'cm1') });
+    expect(h.room().chat.pending).toEqual([]);
+    expect(h.room().chat.messages).toHaveLength(1);
+    await h.clock.advance(20_000); // the timeout was cleared
+    expect(h.room().chat.pending).toEqual([]);
+  });
+
+  it('a rejection by ref fails that message with copy; retry resends the same clientMsgId', async () => {
+    const h = setup();
+    const s = await h.open();
+    s.receive(snapshot(false));
+    h.session.sendChat('spam');
+    s.receive({ type: 'ERROR', code: 'RATE_LIMITED', message: 'x', ref: 'cm1' });
+    expect(h.room().chat.pending[0]).toMatchObject({ status: 'failed', error: 'Slow down — try again in a moment' });
+    expect(h.room().notice).toBeNull();
+    h.session.retryChat('cm1');
+    expect(h.room().chat.pending[0]?.status).toBe('sending');
+    expect(s.sent.filter((m) => m.type === 'CHAT').map((m) => m.clientMsgId)).toEqual(['cm1', 'cm1']);
+  });
+
+  it('no echo within 10s → failed', async () => {
+    const h = setup();
+    const s = await h.open();
+    s.receive(snapshot(false));
+    h.session.sendChat('anyone?');
+    await h.clock.advance(9_999);
+    expect(h.room().chat.pending[0]?.status).toBe('sending');
+    await h.clock.advance(1);
+    expect(h.room().chat.pending[0]).toMatchObject({ status: 'failed', error: 'Not sent' });
+  });
+
+  it('refuses empty and over-long text locally (code points)', async () => {
+    const h = setup();
+    const s = await h.open();
+    s.receive(snapshot(false));
+    h.session.sendChat('   ');
+    h.session.sendChat('😀'.repeat(201));
+    h.session.sendChat('😀'.repeat(200));
+    expect(s.sent.filter((m) => m.type === 'CHAT')).toHaveLength(1);
+  });
+
+  it('load more asks for messages before the oldest held, and prepends them', async () => {
+    const older = Array.from({ length: 50 }, (_, i) => msg(i - 100));
+    const h = setup({ history: older });
+    const s = await h.open();
+    s.receive({ ...snapshot(false), chat: Array.from({ length: 50 }, (_, i) => msg(i)) } as ServerMessage);
+    expect(h.room().chatHasMore).toBe(true);
+    await h.session.loadMoreChat();
+    expect(h.historyCalls).toEqual(['9000']);
+    expect(h.room().chat.messages).toHaveLength(100);
+    expect(h.room().chat.messages[0]?.msgId).toBe(String(9000 - 100));
+    expect(h.room().chatHasMore).toBe(true);
+  });
+
+  it('a short first snapshot means there is nothing older', async () => {
+    const h = setup();
+    const s = await h.open();
+    s.receive({ ...snapshot(false), chat: [msg(1)] } as ServerMessage);
+    expect(h.room().chatHasMore).toBe(false);
+  });
+
+  it('REACTIONS become capped bursts that expire', async () => {
+    const h = setup();
+    const s = await h.open();
+    s.receive(snapshot(false));
+    s.receive({ type: 'REACTIONS', counts: { fire: 40, heart: 2 }, windowMs: 400 });
+    const bursts = h.room().bursts;
+    expect(bursts.filter((b) => b.reaction === 'fire')).toHaveLength(6);
+    expect(bursts.filter((b) => b.reaction === 'heart')).toHaveLength(2);
+    expect(new Set(bursts.map((b) => b.key)).size).toBe(8);
+    await h.clock.advance(2_000);
+    expect(h.room().bursts).toEqual([]);
+  });
+
+  it('reactions, mute and kick go out as protocol messages', async () => {
+    const h = setup();
+    const s = await h.open();
+    s.receive(snapshot(true));
+    h.session.react('clap');
+    h.session.mute('u_kabir', true);
+    h.session.kick('u_kabir');
+    expect(s.sent.slice(-3)).toEqual([
+      { type: 'REACTION', reaction: 'clap' },
+      { type: 'MUTE', userId: 'u_kabir', muted: true },
+      { type: 'KICK', userId: 'u_kabir' },
+    ]);
   });
 });
 

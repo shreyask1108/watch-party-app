@@ -139,3 +139,37 @@ input:focus-visible, select:focus-visible, .btn:focus-visible { outline: 2px sol
   .recent-list li { grid-template-columns: 1fr 1fr; }
   .hero-actions { justify-items: start; }
 }
+
+/* Chat (plan 006) */
+.chat-panel { display: grid; grid-template-rows: auto auto 1fr auto; gap: 8px; min-height: 320px; max-height: 60vh; }
+.chat-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; display: grid; gap: 6px; align-content: start; min-height: 0; overflow-wrap: anywhere; }
+.chat-msg { line-height: 1.35; }
+.chat-name { font-weight: 700; }
+.chat-msg.pending { opacity: 0.65; }
+.chat-msg.failed { opacity: 1; }
+.chat-state { color: var(--muted); font-size: 0.8rem; }
+.chat-state.failed { color: #ff8a82; }
+.chat-input { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: end; }
+.chat-input textarea { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; resize: none; min-height: 40px; max-height: 120px; }
+.chat-input textarea:disabled { opacity: 0.6; }
+.chat-count { grid-column: 1 / -1; font-size: 0.75rem; color: var(--muted); min-height: 1em; }
+.chat-count.over { color: #ff8a82; }
+.load-more { justify-self: center; font-size: 0.85rem; }
+.person { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.moderation { display: flex; gap: 10px; font-size: 0.8rem; }
+.link.danger { color: #ff8a82; }
+.reaction:not(:disabled):hover { background: var(--border); cursor: pointer; }
+.reaction:not(:disabled):active { transform: scale(0.92); }
+
+/* Floating reactions */
+.reaction-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 1; }
+.float { position: absolute; bottom: 8px; font-size: 1.8rem; animation: float-up 1.8s ease-out forwards; will-change: transform, opacity; }
+@keyframes float-up {
+  0% { transform: translateY(0) scale(0.8); opacity: 0; }
+  15% { opacity: 1; }
+  100% { transform: translateY(-260px) scale(1.15); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .float { animation: fade 1.8s ease-out forwards; }
+  @keyframes fade { 0% { opacity: 0; } 20% { opacity: 1; } 100% { opacity: 0; } }
+}

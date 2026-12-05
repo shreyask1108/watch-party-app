@@ -122,6 +122,12 @@ export function PartyRoomScreen() {
         retryPlayback: () => session?.retryPlayback(),
         selectAudio: (trackId) => adapter?.selectAudio(trackId),
         selectSubtitle: (trackId) => adapter?.selectSubtitle(trackId),
+        sendChat: (text) => session?.sendChat(text),
+        retryChat: (clientMsgId) => session?.retryChat(clientMsgId),
+        loadMoreChat: () => void session?.loadMoreChat(),
+        react: (id) => session?.react(id),
+        mute: (userId, muted) => session?.mute(userId, muted),
+        kick: (userId) => session?.kick(userId),
       }}
     />
   );
