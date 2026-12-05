@@ -177,6 +177,21 @@ class JoinIT extends IntegrationTest {
     assertThat(reconnect(api.login(ADMIN), p.id(), "d", false).code()).isEqualTo("ADMIN_ACCOUNT");
   }
 
+  /** 002 §5: a kick sticks for the party's lifetime, on join and on reconnect. */
+  @Test
+  void aKickedUserIsRefusedOnJoinAndReconnect() {
+    Api.Party p = api.create(api.login(ASHA), 5, null);
+    String kabir = api.login(KABIR);
+    api.join(kabir, p, "d");
+    redis.opsForSet().add("party:{" + p.id() + "}:kicked", "u_kabir");
+    Api.Res join = api.join(kabir, p, "d");
+    assertThat(join.status()).isEqualTo(403);
+    assertThat(join.code()).isEqualTo("KICKED");
+    assertThat(reconnect(kabir, p.id(), "d", false).code()).isEqualTo("KICKED");
+    // Someone else is unaffected.
+    assertThat(api.join(api.registerNew(), p, "d").status()).isEqualTo(200);
+  }
+
   /** Peak is raised where seats are added; leave and rejoin don't move it (003 §5.2). */
   @Test
   void peakParticipantsCountsSeatsNotConnections() {

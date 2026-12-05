@@ -54,6 +54,13 @@ class InternalController {
             .toList());
   }
 
+  /** §6b: after a host KICK. */
+  @PostMapping("/internal/parties/{id}/participants/{userId}/removed")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  void removed(@PathVariable long id, @PathVariable String userId) {
+    service.removed(id, userId);
+  }
+
   private static long parse(String partyId) {
     try {
       return Long.parseLong(partyId);

@@ -40,12 +40,14 @@ public class ParticipantRepository {
         .single();
   }
 
-  public void markLeft(long partyId, String userId) {
-    db.sql(
+  /** True if this call set {@code left_at}. */
+  public boolean markLeft(long partyId, String userId) {
+    return db.sql(
             "UPDATE participants SET left_at = now()"
                 + " WHERE party_id = ? AND user_id = ? AND left_at IS NULL")
         .params(partyId, userId)
-        .update();
+        .update()
+        == 1;
   }
 
   public void setWatched(long partyId, String userId, long watchedMs) {

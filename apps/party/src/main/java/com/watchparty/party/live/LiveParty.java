@@ -129,6 +129,9 @@ public class LiveParty {
 
     /** Reconnect only: the caller holds no seat (§5.3). */
     record NotMember() implements Claim {}
+
+    /** The host removed this user (002 §5). */
+    record Kicked() implements Claim {}
   }
 
   public Claim claimSeat(long pid, String userId, String deviceId, String label, boolean force) {
@@ -141,7 +144,7 @@ public class LiveParty {
     List<Object> r =
         redis.execute(
             CLAIM_SEAT,
-            List.of(RedisKeys.state(pid), RedisKeys.members(pid)),
+            List.of(RedisKeys.state(pid), RedisKeys.members(pid), RedisKeys.kicked(pid)),
             userId,
             deviceId,
             label,
@@ -160,6 +163,7 @@ public class LiveParty {
       case "ENDED" -> new Claim.Ended();
       case "NO_STATE" -> new Claim.NoState();
       case "NOT_MEMBER" -> new Claim.NotMember();
+      case "KICKED" -> new Claim.Kicked();
       default -> throw new IllegalStateException("claim_seat returned " + result);
     };
   }
