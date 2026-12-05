@@ -126,9 +126,18 @@ public class LiveParty {
     record Ended() implements Claim {}
 
     record NoState() implements Claim {}
+
+    /** Reconnect only: the caller holds no seat (§5.3). */
+    record NotMember() implements Claim {}
   }
 
   public Claim claimSeat(long pid, String userId, String deviceId, String label, boolean force) {
+    return claimSeat(pid, userId, deviceId, label, force, false);
+  }
+
+  /** {@code reconnectOnly}: keep an existing seat, never add one (§5.3). */
+  public Claim claimSeat(
+      long pid, String userId, String deviceId, String label, boolean force, boolean reconnectOnly) {
     List<Object> r =
         redis.execute(
             CLAIM_SEAT,
@@ -138,7 +147,8 @@ public class LiveParty {
             label,
             force ? "1" : "0",
             RedisKeys.channel(pid),
-            Long.toString(PARTY_TTL.toSeconds()));
+            Long.toString(PARTY_TTL.toSeconds()),
+            reconnectOnly ? "1" : "0");
     String result = String.valueOf(r.get(0));
     return switch (result) {
       case "OK" -> new Claim.Ok(String.valueOf(r.get(1)));
@@ -149,6 +159,7 @@ public class LiveParty {
       }
       case "ENDED" -> new Claim.Ended();
       case "NO_STATE" -> new Claim.NoState();
+      case "NOT_MEMBER" -> new Claim.NotMember();
       default -> throw new IllegalStateException("claim_seat returned " + result);
     };
   }

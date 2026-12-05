@@ -168,13 +168,26 @@ func (s *Store) ReadSnapshot(ctx context.Context, pid string) (Snapshot, error) 
 	}, nil
 }
 
+// Live is what every STATE carries: the state and the current title's
+// metadata, both from the state hash (002 §1.2).
+type Live struct {
+	State   protocol.PartyState
+	Content *protocol.Content
+}
+
+// Message is the STATE message for this live state.
+func (l Live) Message() protocol.StateMessage {
+	return protocol.StateMessage{Type: protocol.TypeState, State: l.State, Content: l.Content}
+}
+
 // ReadState reads the state hash alone.
-func (s *Store) ReadState(ctx context.Context, pid string) (protocol.PartyState, bool, error) {
+func (s *Store) ReadState(ctx context.Context, pid string) (Live, bool, error) {
 	fields, err := s.rdb.HGetAll(ctx, stateKey(pid)).Result()
 	if err != nil || len(fields) == 0 {
-		return protocol.PartyState{}, false, err
+		return Live{}, false, err
 	}
-	return decodeState(fields), true, nil
+	live, err := decodeLive(fields)
+	return live, err == nil, err
 }
 
 // ReadParticipants returns the participant list (for PRESENCE after SELECT_CONTENT).
@@ -189,7 +202,7 @@ func (s *Store) ReadParticipants(ctx context.Context, pid string, hostUserId str
 }
 
 // ApplyCmd runs apply_cmd.lua (002 §3.3). seekMs is required for SEEK.
-func (s *Store) ApplyCmd(ctx context.Context, pid, userId string, action protocol.CommandAction, seekMs *int64) (protocol.PartyState, error) {
+func (s *Store) ApplyCmd(ctx context.Context, pid, userId string, action protocol.CommandAction, seekMs *int64) (Live, error) {
 	seek := ""
 	if seekMs != nil {
 		seek = strconv.FormatInt(*seekMs, 10)
@@ -199,10 +212,10 @@ func (s *Store) ApplyCmd(ctx context.Context, pid, userId string, action protoco
 }
 
 // SelectContent runs select_content.lua (002 §3.5 steps 3–4).
-func (s *Store) SelectContent(ctx context.Context, pid, userId string, c protocol.Content) (protocol.PartyState, error) {
+func (s *Store) SelectContent(ctx context.Context, pid, userId string, c protocol.Content) (Live, error) {
 	meta, err := json.Marshal(c)
 	if err != nil {
-		return protocol.PartyState{}, err
+		return Live{}, err
 	}
 	return runStateScript(ctx, s.rdb, selectContentScript, []string{stateKey(pid), profilesKey(pid)},
 		userId, c.Id, c.DurationMs, string(meta), int64(PartyTTL.Seconds()))
@@ -210,7 +223,7 @@ func (s *Store) SelectContent(ctx context.Context, pid, userId string, c protoco
 
 // Ended is the outcome of EndParty: the final state and the peak to report.
 type Ended struct {
-	State            protocol.PartyState
+	Live
 	PeakParticipants int64
 }
 
@@ -232,7 +245,8 @@ func (s *Store) EndParty(ctx context.Context, pid, userId string) (Ended, error)
 		return Ended{}, err
 	}
 	peak, _ := strconv.ParseInt(fields["peak_participants"], 10, 64)
-	return Ended{State: decodeState(fields), PeakParticipants: peak}, nil
+	live, err := decodeLive(fields)
+	return Ended{Live: live, PeakParticipants: peak}, err
 }
 
 // ClaimRebroadcast elects this node to republish the party's state for the
@@ -246,12 +260,17 @@ func (s *Store) Publish(ctx context.Context, pid string, envelope []byte) error 
 	return s.rdb.Publish(ctx, Channel(pid), envelope).Err()
 }
 
-func runStateScript(ctx context.Context, rdb redis.UniversalClient, sc *redis.Script, keys []string, args ...any) (protocol.PartyState, error) {
+func runStateScript(ctx context.Context, rdb redis.UniversalClient, sc *redis.Script, keys []string, args ...any) (Live, error) {
 	fields, err := runScript(ctx, rdb, sc, keys, args...)
 	if err != nil {
-		return protocol.PartyState{}, err
+		return Live{}, err
 	}
-	return decodeState(fields), nil
+	return decodeLive(fields)
+}
+
+func decodeLive(fields map[string]string) (Live, error) {
+	content, err := decodeContent(fields["content"])
+	return Live{State: decodeState(fields), Content: content}, err
 }
 
 // runScript runs a script that returns {'OK', field, value, ...} or {code}.

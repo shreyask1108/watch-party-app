@@ -308,10 +308,14 @@
     "StateMessage": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "state"],
+      "required": ["type", "state", "content"],
       "properties": {
         "type": { "const": "STATE" },
-        "state": { "$ref": "#/$defs/PartyState" }
+        "state": { "$ref": "#/$defs/PartyState" },
+        "content": {
+          "description": "Current title's metadata; null in LOBBY. Every STATE carries it (002 §1.3).",
+          "oneOf": [{ "$ref": "#/$defs/Content" }, { "type": "null" }]
+        }
       }
     },
     "ChatBroadcastMessage": {

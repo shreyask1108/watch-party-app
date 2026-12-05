@@ -31,6 +31,7 @@ class PartyController {
   private final LeaveService leave;
   private final FeedbackService feedback;
   private final MyPartiesService myParties;
+  private final ClientIp clientIp;
 
   PartyController(
       CreatePartyService create,
@@ -38,13 +39,15 @@ class PartyController {
       InviteService invites,
       LeaveService leave,
       FeedbackService feedback,
-      MyPartiesService myParties) {
+      MyPartiesService myParties,
+      ClientIp clientIp) {
     this.create = create;
     this.join = join;
     this.invites = invites;
     this.leave = leave;
     this.feedback = feedback;
     this.myParties = myParties;
+    this.clientIp = clientIp;
   }
 
   /** Capacity range is a business rule (422 INVALID_CAPACITY), not a shape check. */
@@ -72,7 +75,7 @@ class PartyController {
 
   @GetMapping("/v1/invites/{token}")
   InviteService.Preview preview(@PathVariable String token, HttpServletRequest request) {
-    return invites.preview(token, request.getRemoteAddr());
+    return invites.preview(token, clientIp.of(request));
   }
 
   /** {@code deviceId} must not contain the ':' and '|' separators used in Redis values. */
@@ -90,6 +93,21 @@ class PartyController {
         id,
         new JoinService.Request(
             body.inviteToken(), body.deviceId(), body.deviceLabel(), body.forceHandoff()));
+  }
+
+  record ReconnectBody(
+      @NotBlank @Pattern(regexp = "[A-Za-z0-9_-]{1,64}") String deviceId,
+      @Size(max = 40) @Pattern(regexp = "[^|]*") String deviceLabel,
+      boolean forceHandoff) {}
+
+  /** §5.3: no invite; the caller must already hold a seat. */
+  @PostMapping("/v1/parties/{id}/reconnect")
+  JoinService.Response reconnect(
+      AuthUser caller, @PathVariable long id, @Valid @RequestBody ReconnectBody body) {
+    return join.reconnect(
+        caller,
+        id,
+        new JoinService.ReconnectRequest(body.deviceId(), body.deviceLabel(), body.forceHandoff()));
   }
 
   @PostMapping("/v1/parties/{id}/invite/rotate")

@@ -56,6 +56,8 @@ services:
       MOCK_DATA_DIR: /app/mock
       PUBLIC_WEB_URL: http://localhost:5173
       PUBLIC_WS_URL: ws://localhost:8081/ws
+      # The web container's nginx proxies /v1; only its X-Forwarded-For is believed.
+      TRUSTED_PROXIES: web
     volumes: ["../adapters/mock:/app/mock:ro"]
     ports: ["8080:8080"]
     depends_on:

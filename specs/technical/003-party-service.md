@@ -15,8 +15,11 @@ content validation, feedback, and party finalization. Owns Postgres.
   issuing an HS256 JWT with `sub = user_id`, `role = USER | ADMIN`, 24h expiry
 - `role` comes from the identity record. Registration always creates `USER`;
   `ADMIN` accounts exist only in seed data (`users.json`)
-- Mock auth: `POST /v1/auth/register { email }` and
+- Mock auth: `POST /v1/auth/register { email, displayName? }` and
   `POST /v1/auth/login { email }` → `{ token, userId, displayName }`.
+  `displayName` is optional, trimmed, 1–40 characters (else
+  `400 VALIDATION_FAILED`); without it the name is derived from the email's
+  local part
   No password, no OTP — this is a stub standing in for the identity service
 - Every non-public endpoint validates the JWT. The validation path is
   production-shaped; only issuance is mocked
@@ -45,7 +48,8 @@ content validation, feedback, and party finalization. Owns Postgres.
 | `GET` | `/v1/catalog?cursor=` | Party-eligible titles for the lobby picker (§9c) |
 | `GET` | `/v1/content/{id}/playback` | The caller's own playback URL (§9d) |
 | `POST` | `/v1/parties` | Create (subscriber only) |
-| `POST` | `/v1/parties/{id}/join` | Claim seat, get WS ticket |
+| `POST` | `/v1/parties/{id}/join` | First join: claim a seat with the invite, get a WS ticket |
+| `POST` | `/v1/parties/{id}/reconnect` | Member only: a fresh WS ticket, no invite (§5.3) |
 | `POST` | `/v1/parties/{id}/invite/rotate` | Host: revoke and regenerate link |
 | `POST` | `/v1/parties/{id}/feedback` | Rating + comment |
 | `GET` | `/v1/me` | `{ userId, displayName, isSubscriber, role }` |
@@ -103,7 +107,15 @@ not a lost party.
 
 ## 4. Invite preview
 
-`GET /v1/invites/{token}` — **no auth**. Rate limited 30/min per IP.
+`GET /v1/invites/{token}` — **no auth**. Rate limited 30/min per client IP.
+
+**Client IP.** The request's peer address, unless that peer is a trusted
+proxy (`TRUSTED_PROXIES`: IP addresses or hostnames, e.g. the nginx
+container `web`). Only then is `X-Forwarded-For` used, taking its rightmost
+entry: the address the trusted proxy itself saw. A client talking to the
+service directly can't spoof the header to dodge the limit, because its
+header is ignored. nginx overwrites the header with `$remote_addr`, so a
+value the client sends through nginx is discarded too.
 
 ```json
 { "partyId": "…", "title": "Friday night", "hostDisplayName": "Ravi",
@@ -141,14 +153,50 @@ prompt, and never appears in `Participant` or any broadcast.
    `displayName` comes from `IdentityPort`; realtime stores it on the
    participant's profile and never calls identity itself
 8. Kafka `participant_joined { inviteToken, isSubscriber, rejoin }`
-9. `200 { "wsUrl": "wss://…/ws", "ticket": "…" }`
+9. `200 { "wsUrl": "wss://…/ws", "ticket": "…", "title": "Friday night" | null,
+   "inviteUrl": "https://…/wp/{token}" }`. `title` and `inviteUrl` (the
+   party's *current* link) are for the room header and its copy button
+
+The invite is needed **only for the first join**. Every later connection
+(refresh, reconnect, network drop) uses §5.3, which checks membership
+instead.
 
 After join the member is `JOINING`: the seat is held and counts toward
 capacity and `peak_participants`, but realtime leaves the member out of
 `participants` until the WebSocket connects (`000-architecture.md` §8a). If
 the party's Redis state is gone by the time the client connects, realtime
-closes `4403`; if Redis is unreachable, `1013`. Either way the client re-runs
-join, which rehydrates (§5.1) or returns `410 PARTY_ENDED`.
+closes `4403`; if Redis is unreachable, `1013`. Either way the client calls
+reconnect (§5.3), which returns a new ticket, `403 NOT_PARTICIPANT` (the seat
+is gone), or `410 PARTY_ENDED`.
+
+### 5.3 Reconnect
+
+`POST /v1/parties/{id}/reconnect`
+
+```json
+{ "deviceId": "…", "deviceLabel": "Chrome on Mac", "forceHandoff": false }
+```
+
+A fresh WebSocket ticket for someone who is already in the party, from
+their own session and the party id. No invite token: a rotated invite link
+never locks out people already in the room.
+
+1. JWT → `user_id`; `role == ADMIN` → `403 ADMIN_ACCOUNT`
+2. Party unknown → `404 NOT_FOUND`. Status `ENDED` (Redis, else the
+   Postgres row) → `410 PARTY_ENDED`
+3. **Membership:** `claim_seat.lua` in reconnect mode. It never adds a seat:
+   no entry in `party:{pid}:members` (the participant role, `000` §4a) →
+   `403 NOT_PARTICIPANT`. A member keeps the seat exactly as §5.2 does:
+   same device → OK; `RECONNECTING` → OK on any device; another device →
+   `409 DEVICE_CONFLICT` unless `forceHandoff`
+4. Issue ticket (as §5 step 7)
+5. `200` with the same body as join
+
+The seat holds during the 60s reconnect window, so a dropped connection
+always gets back in. Once the seat is gone (left, removed, seat hold
+expired, or party state expired) the user needs the invite link again: that
+is a new join. No Kafka event: a reconnect is not a join, so network blips
+don't inflate the invite funnel.
 
 ### 5.1 Rehydration
 If `party:{pid}:state` is missing but Postgres has an active party, rebuild
@@ -329,6 +377,7 @@ participants are unaffected.
       "content": { "id": "bbb", "title": "Big Buck Bunny", "posterUrl": "…" } | null,
       "participantCount": 4, "capacity": 20,
       "inviteUrl": "https://…/wp/{token}", "createdAt": "…" } ],
+  "createdToday": 2,
   "recent": [
     { "partyId": "…", "title": "…", "endedAt": "…", "endReason": "HOST_ENDED",
       "peakParticipants": 6 } ] }
@@ -340,8 +389,11 @@ participants are unaffected.
   if Redis is unavailable, return the list with `participantCount: null`
   rather than failing the whole response
 - `recent`: last 10 ended in the past 7 days, no invite link
-- Rejoin uses the normal join endpoint with the party's current token.
-  No special path
+- `createdToday`: parties the caller created today, by the same calendar-day
+  rule as `HOST_LIMIT` (Asia/Kolkata, §11). With `open.length` it lets Home
+  show both FR-1 caps; the server stays the only enforcer
+- The host's Rejoin uses the normal join endpoint with the party's current
+  token, as a first join from that page. No special path
 
 Requires adding `peak_participants SMALLINT` to `parties`, written by
 `/internal/parties/{id}/finalize`.
@@ -430,18 +482,18 @@ contract: clients switch on `code`, never on HTTP status or message text.
 | `SUBSCRIPTION_REQUIRED` | 403 | Create: caller is not a subscriber. Also a validate `reason` |
 | `INVALID_INVITE` | 403 | Join: token unknown, revoked, or for another party |
 | `NOT_HOST` | 403 | Rotate: caller is not the host |
-| `NOT_PARTICIPANT` | 403 | Feedback: caller never joined the party. Playback: no open seat in a live party showing that title |
+| `NOT_PARTICIPANT` | 403 | Feedback: caller never joined the party. Playback: no open seat in a live party showing that title. Reconnect: caller holds no seat |
 | `REGION_RESTRICTED` | 422 create, 403 join and playback | Title not available in the caller's region. Also a validate `reason` |
 | `AGE_RESTRICTED` | 422 create, 403 join and playback | Caller below the title's `minAge`. Also a validate `reason` |
-| `NOT_FOUND` | 404 | Preview: unknown or revoked token (generic message). Unknown party on rotate, feedback, validate, finalize |
+| `NOT_FOUND` | 404 | Preview: unknown or revoked token (generic message). Unknown party on rotate, feedback, validate, finalize, reconnect |
 | `ACCOUNT_NOT_FOUND` | 404 | Mock login: no account for that email |
 | `ACCOUNT_EXISTS` | 409 | Mock register: email already registered |
 | `IDEMPOTENCY_IN_PROGRESS` | 409 | Create: same key is still being processed |
 | `PARTY_FULL` | 409 | Join |
-| `DEVICE_CONFLICT` | 409 | Join: seat held by another device; body adds `deviceLabel` |
+| `DEVICE_CONFLICT` | 409 | Join, reconnect: seat held by another device; body adds `deviceLabel` |
 | `HOST_CANNOT_LEAVE` | 409 | Leave: caller is the host |
 | `FEEDBACK_CLOSED` | 409 | Feedback: party not `CONTENT_ENDED`, and not within 1h of `ENDED` |
-| `PARTY_ENDED` | 410 | Join |
+| `PARTY_ENDED` | 410 | Join, reconnect |
 | `IDEMPOTENCY_KEY_REUSED` | 422 | Create: key already used by another user |
 | `INVALID_CAPACITY` | 422 | Create: capacity outside 2–100 |
 | `CONTENT_NOT_FOUND` | 422 | Create: unknown `contentId`. Also a validate `reason` |
@@ -486,3 +538,8 @@ contract: clients switch on `code`, never on HTTP status or message text.
 | playback URL | member of a party showing the title → URL; non-member, other title, or left → `403 NOT_PARTICIPANT` |
 | leave keeps mute | leave resets profile `ready`, keeps `muted` |
 | identity persisted | register, restart the adapter, login succeeds |
+| register display name | given name is used; blank or >40 chars → `400`; absent → derived from email |
+| created today | `createdToday` counts today's creates, including ended parties |
+| reconnect | member gets a ticket without an invite, after the invite is rotated too; no seat → `403 NOT_PARTICIPANT`, never a new seat; other device → `DEVICE_CONFLICT`, `forceHandoff` → OK; ended → `410` |
+| join body | join and reconnect return `title` and the current `inviteUrl` |
+| preview client IP | untrusted peer: `X-Forwarded-For` ignored, spoofed values share one bucket; trusted proxy: rightmost entry is the client |

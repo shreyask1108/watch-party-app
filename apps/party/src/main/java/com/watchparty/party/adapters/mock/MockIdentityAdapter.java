@@ -44,12 +44,12 @@ class MockIdentityAdapter implements IdentityPort {
   }
 
   @Override
-  public Session register(String email) {
+  public Session register(String email, String displayName) {
     String key = normalize(email);
     Identity identity =
         new Identity(
             "u_" + Long.toString(random.nextLong() & Long.MAX_VALUE, 36),
-            displayNameFor(key),
+            displayName == null ? displayNameFor(key) : displayName,
             Role.USER,
             DEFAULT_REGION,
             DEFAULT_AGE);

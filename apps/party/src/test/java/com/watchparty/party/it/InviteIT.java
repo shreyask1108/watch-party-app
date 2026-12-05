@@ -94,4 +94,16 @@ class InviteIT extends IntegrationTest {
     assertThat(r.status()).isEqualTo(429);
     assertThat(r.code()).isEqualTo("RATE_LIMITED");
   }
+
+  /** §4: no trusted proxy configured, so a spoofed X-Forwarded-For buys nothing. */
+  @Test
+  void spoofedForwardedForFromAnUntrustedPeerIsIgnored() {
+    Api.Party p = api.create(api.login(RAVI), 20, null);
+    for (int i = 0; i < 30; i++) {
+      assertThat(api.send("GET", "/v1/invites/" + p.inviteToken(), null, null,
+          java.util.Map.of("X-Forwarded-For", "198.51.100." + i)).status()).isEqualTo(200);
+    }
+    assertThat(api.send("GET", "/v1/invites/" + p.inviteToken(), null, null,
+        java.util.Map.of("X-Forwarded-For", "198.51.100.200")).code()).isEqualTo("RATE_LIMITED");
+  }
 }

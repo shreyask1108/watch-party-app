@@ -72,12 +72,12 @@ func (n *Node) handleCmd(ctx context.Context, c *conn, m *protocol.CmdMessage) {
 	if m.Action == protocol.CommandActionSeek {
 		seek = m.PositionMs
 	}
-	state, err := n.store.ApplyCmd(ctx, c.ticket.Pid, c.ticket.UserId, m.Action, seek)
+	live, err := n.store.ApplyCmd(ctx, c.ticket.Pid, c.ticket.UserId, m.Action, seek)
 	if err != nil {
 		n.storeFailure(c, "CMD", err, &ref)
 		return
 	}
-	n.publish(ctx, c.ticket.Pid, protocol.StateMessage{Type: protocol.TypeState, State: state})
+	n.publish(ctx, c.ticket.Pid, live.Message())
 }
 
 // handleSelectContent is 002 §3.5.
@@ -90,11 +90,12 @@ func (n *Node) handleSelectContent(ctx context.Context, c *conn, m *protocol.Sel
 		return
 	}
 	// 1. Host and status, before calling the party service. The script re-checks both.
-	state, ok, err := n.store.ReadState(ctx, c.ticket.Pid)
+	current, ok, err := n.store.ReadState(ctx, c.ticket.Pid)
 	if err != nil {
 		n.storeFailure(c, "SELECT_CONTENT", err, nil)
 		return
 	}
+	state := current.State
 	switch {
 	case !ok || state.Status == protocol.PartyStatusEnded:
 		n.reject(c, protocol.ErrorPartyEnded, "This party has ended.", nil)
@@ -119,14 +120,15 @@ func (n *Node) handleSelectContent(ctx context.Context, c *conn, m *protocol.Sel
 		return
 	}
 	// 3–4.
-	state, err = n.store.SelectContent(ctx, c.ticket.Pid, c.ticket.UserId, *v.Content)
+	live, err := n.store.SelectContent(ctx, c.ticket.Pid, c.ticket.UserId, *v.Content)
 	if err != nil {
 		n.storeFailure(c, "SELECT_CONTENT", err, nil)
 		return
 	}
-	// 5. STATE, then one PRESENCE UPDATED per member: everyone's ready is now false.
-	n.publish(ctx, c.ticket.Pid, protocol.StateMessage{Type: protocol.TypeState, State: state})
-	ps, err := n.store.ReadParticipants(ctx, c.ticket.Pid, state.HostUserId)
+	// 5. STATE (with the new content), then one PRESENCE UPDATED per member:
+	// everyone's ready is now false.
+	n.publish(ctx, c.ticket.Pid, live.Message())
+	ps, err := n.store.ReadParticipants(ctx, c.ticket.Pid, live.State.HostUserId)
 	if err != nil {
 		n.log.Warn("participants read failed", "party", c.ticket.Pid, "err", err)
 		return
@@ -150,7 +152,7 @@ func (n *Node) handleEndParty(ctx context.Context, c *conn) {
 		return
 	}
 	pid := c.ticket.Pid
-	n.publish(ctx, pid, protocol.StateMessage{Type: protocol.TypeState, State: ended.State})
+	n.publish(ctx, pid, ended.Message())
 	n.publish(ctx, pid, protocol.PartyEndedMessage{Type: protocol.TypePartyEnded, Reason: protocol.EndReasonHostEnded})
 	// Frees the host's active-party slot (003 §3 step 4). Watch time arrives with plan 007.
 	n.goBackground(func() { n.finalize(pid, protocol.EndReasonHostEnded, ended.PeakParticipants) })

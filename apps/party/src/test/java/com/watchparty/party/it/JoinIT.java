@@ -94,6 +94,89 @@ class JoinIT extends IntegrationTest {
         "SELECT count(*) FROM participants WHERE party_id = ?", Integer.class, p.id())).isEqualTo(2);
   }
 
+  /** §5: the join body carries the party's title and current invite link. */
+  @Test
+  void joinReturnsTitleAndInviteUrl() {
+    Api.Party p = api.create(api.login(ASHA), 5, null);
+    Api.Res r = api.join(api.login(KABIR), p, "d");
+    assertThat(r.body().get("title").asText()).isEqualTo("Friday night");
+    assertThat(r.body().get("inviteUrl").asText()).isEqualTo("http://localhost:5173/wp/" + p.inviteToken());
+  }
+
+  private Api.Res reconnect(String token, long pid, String device, boolean force) {
+    return api.post("/v1/parties/" + pid + "/reconnect", token,
+        Map.of("deviceId", device, "deviceLabel", "Chrome on Mac", "forceHandoff", force));
+  }
+
+  /** §5.3: a member reconnects with no invite, even after the link is rotated. */
+  @Test
+  void memberReconnectsWithoutAnInviteEvenAfterRotation() {
+    String asha = api.login(ASHA);
+    Api.Party p = api.create(asha, 5, null);
+    String kabir = api.login(KABIR);
+    api.join(kabir, p, "laptop");
+    String rotated = api.post("/v1/parties/" + p.id() + "/invite/rotate", asha, null)
+        .body().get("inviteUrl").asText();
+    events().clear();
+
+    Api.Res r = reconnect(kabir, p.id(), "laptop", false);
+    assertThat(r.status()).isEqualTo(200);
+    String ticket = r.body().get("ticket").asText();
+    assertThat(json(redis.opsForValue().get("wsticket:" + ticket)).get("userId").asText()).isEqualTo("u_kabir");
+    assertThat(r.body().get("inviteUrl").asText()).isEqualTo(rotated); // the current link
+    assertThat(members(p.id())).isOne();
+    assertThat(events().all()).isEmpty(); // a reconnect is not a join
+  }
+
+  @Test
+  void reconnectNeverAddsASeat() {
+    Api.Party p = api.create(api.login(ASHA), 5, null);
+    String stranger = api.registerNew();
+    Api.Res r = reconnect(stranger, p.id(), "d", false);
+    assertThat(r.status()).isEqualTo(403);
+    assertThat(r.code()).isEqualTo("NOT_PARTICIPANT");
+    assertThat(members(p.id())).isZero();
+
+    // Left: the seat is gone, so the invite is needed again.
+    String kabir = api.login(KABIR);
+    api.join(kabir, p, "d");
+    api.delete("/v1/parties/" + p.id() + "/participants/me", kabir);
+    assertThat(reconnect(kabir, p.id(), "d", false).code()).isEqualTo("NOT_PARTICIPANT");
+    assertThat(members(p.id())).isZero();
+  }
+
+  @Test
+  void reconnectKeepsTheSeatRulesOfJoin() {
+    Api.Party p = api.create(api.login(ASHA), 5, null);
+    String kabir = api.login(KABIR);
+    api.join(kabir, p, "phone");
+    Api.Res other = reconnect(kabir, p.id(), "laptop", false);
+    assertThat(other.code()).isEqualTo("DEVICE_CONFLICT");
+    assertThat(other.body().get("deviceLabel").isNull()).isTrue();
+    assertThat(reconnect(kabir, p.id(), "laptop", true).status()).isEqualTo(200);
+    assertThat(redis.opsForHash().get("party:{" + p.id() + "}:members", "u_kabir").toString())
+        .startsWith("laptop|HANDOFF_PENDING|");
+    // During the seat hold any device gets back in.
+    redis.opsForHash().put("party:{" + p.id() + "}:members", "u_kabir", "laptop|RECONNECTING|");
+    assertThat(reconnect(kabir, p.id(), "tablet", false).status()).isEqualTo(200);
+    assertThat(members(p.id())).isOne();
+  }
+
+  @Test
+  void reconnectToAnEndedGoneOrUnknownParty() {
+    Api.Party p = api.create(api.login(ASHA), 5, null);
+    String kabir = api.login(KABIR);
+    api.join(kabir, p, "d");
+    redis.delete("party:{" + p.id() + "}:state"); // state expired: the seat went with it
+    assertThat(reconnect(kabir, p.id(), "d", false).code()).isEqualTo("NOT_PARTICIPANT");
+    jdbc.update("UPDATE parties SET ended_at = now(), status = 'ENDED' WHERE id = ?", p.id());
+    Api.Res ended = reconnect(kabir, p.id(), "d", false);
+    assertThat(ended.status()).isEqualTo(410);
+    assertThat(ended.code()).isEqualTo("PARTY_ENDED");
+    assertThat(reconnect(kabir, 424242L, "d", false).code()).isEqualTo("NOT_FOUND");
+    assertThat(reconnect(api.login(ADMIN), p.id(), "d", false).code()).isEqualTo("ADMIN_ACCOUNT");
+  }
+
   /** Peak is raised where seats are added; leave and rejoin don't move it (003 §5.2). */
   @Test
   void peakParticipantsCountsSeatsNotConnections() {

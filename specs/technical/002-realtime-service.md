@@ -38,7 +38,7 @@ same schema.
 |---|---|---|
 | `SNAPSHOT` | `state`, `participants: Participant[]`, `chat[≤50]`, `serverTime`, `you: {userId, isHost}`, `content: Content \| null` | On connect |
 | `PONG` | `t1`, `serverTime` | Reply to PING |
-| `STATE` | full `PartyState` incl. `seq` | Any state change; every 10s per party |
+| `STATE` | full `PartyState` incl. `seq`, `content: Content \| null` | Any state change; every 10s per party |
 | `CHAT` | `msgId`, `clientMsgId`, `userId`, `displayName`, `text`, `serverTs` | New message |
 | `REACTIONS` | `counts: {ReactionId: n}`, `windowMs` | Batched, every ≤400ms |
 | `PRESENCE` | `event: JOINED\|UPDATED\|LEFT`, `participant: Participant` | Any participant change |
@@ -95,6 +95,10 @@ ReactionId = 'heart' | 'laugh' | 'wow' | 'sad' | 'angry' | 'fire' | 'clap' | 'pa
 
 **Content**
 - `null` while the party is in `LOBBY`
+- Carried by `SNAPSHOT` **and every `STATE`**, so a participant already in
+  the room learns a newly selected title from the same message that
+  changes `contentId`. Full state, never a delta: any single `STATE` is
+  enough to render
 - Metadata only. Stored in the state hash as `content` (`000-architecture.md`
   §5.1) and written on create, rehydration, and `SELECT_CONTENT`
 - **No playback URL.** In production that URL is signed per user and
@@ -210,7 +214,7 @@ On PAUSE/SEEK/END: `ZREM` or re-score. These run outside `apply_cmd.lua`:
 3. Set `content_id`, `duration_ms`, `content` (metadata from the validate
    response), `position_ms = 0`, `status = READY`, `seq++`
 4. Set `ready = false` on every member's profile (same script as step 3)
-5. Publish `STATE`, then one `PRESENCE UPDATED` per member
+5. Publish `STATE` (carrying the new `content`), then one `PRESENCE UPDATED` per member
 
 ### 3.6 END_PARTY
 Host check → end party with `reason = HOST_ENDED` (§9).

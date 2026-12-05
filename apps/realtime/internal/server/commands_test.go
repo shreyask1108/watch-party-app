@@ -78,6 +78,10 @@ func TestCommandFansOutAcrossNodes(t *testing.T) {
 		if m.State.Status != protocol.PartyStatusPlaying || m.State.Seq != 1 || m.State.AnchorAt == 0 {
 			t.Fatalf("state = %+v", m.State)
 		}
+		// Every STATE carries the title, not only SNAPSHOT (002 §1.3).
+		if m.Content == nil || m.Content.Title != "Title bbb" {
+			t.Fatalf("content = %+v", m.Content)
+		}
 	}
 }
 
@@ -97,7 +101,7 @@ func TestSeqIsMonotonicUnderConcurrentCommands(t *testing.T) {
 			if i%2 == 1 {
 				action = protocol.CommandActionPause
 			}
-			st, err := s.ApplyCmd(context.Background(), p.pid, "u_asha", action, nil)
+			st, err := applyState(s, context.Background(), p.pid, "u_asha", action, nil)
 			if err != nil {
 				t.Error(err)
 				return
@@ -185,23 +189,23 @@ func TestApplyCommandSemantics(t *testing.T) {
 	t.Run("PLAY anchors at Redis TIME; PAUSE derives the position", func(t *testing.T) {
 		p := seedParty(t, rdb, "h", withContent("c", 600000), withField("position_ms", 1000))
 		before := now()
-		st, err := s.ApplyCmd(ctx, p.pid, "h", protocol.CommandActionPlay, nil)
+		st, err := applyState(s, ctx, p.pid, "h", protocol.CommandActionPlay, nil)
 		if err != nil || st.Status != protocol.PartyStatusPlaying || st.PositionMs != 1000 || st.AnchorAt < before {
 			t.Fatalf("play: %+v %v", st, err)
 		}
 		time.Sleep(300 * time.Millisecond)
-		st, _ = s.ApplyCmd(ctx, p.pid, "h", protocol.CommandActionPause, nil)
+		st, _ = applyState(s, ctx, p.pid, "h", protocol.CommandActionPause, nil)
 		if st.Status != protocol.PartyStatusPaused || st.PositionMs < 1290 || st.PositionMs > 1500 {
 			t.Fatalf("pause: %+v", st)
 		}
 	})
 	t.Run("SEEK clamps to [0, duration] and keeps status", func(t *testing.T) {
 		p := seedParty(t, rdb, "h", withContent("c", 600000), withStatus(protocol.PartyStatusPaused))
-		st, _ := s.ApplyCmd(ctx, p.pid, "h", protocol.CommandActionSeek, ptr[int64](900000))
+		st, _ := applyState(s, ctx, p.pid, "h", protocol.CommandActionSeek, ptr[int64](900000))
 		if st.PositionMs != 600000 || st.Status != protocol.PartyStatusPaused {
 			t.Fatalf("seek past end: %+v", st)
 		}
-		st, _ = s.ApplyCmd(ctx, p.pid, "h", protocol.CommandActionSeek, ptr[int64](-5))
+		st, _ = applyState(s, ctx, p.pid, "h", protocol.CommandActionSeek, ptr[int64](-5))
 		if st.PositionMs != 0 {
 			t.Fatalf("seek before start: %+v", st)
 		}
@@ -209,31 +213,31 @@ func TestApplyCommandSemantics(t *testing.T) {
 	t.Run("PLAYING position never derives past the duration", func(t *testing.T) {
 		p := seedParty(t, rdb, "h", withContent("c", 1000), withStatus(protocol.PartyStatusPlaying),
 			withField("position_ms", 900), withField("anchor_at", now()-5000))
-		st, _ := s.ApplyCmd(ctx, p.pid, "h", protocol.CommandActionPause, nil)
+		st, _ := applyState(s, ctx, p.pid, "h", protocol.CommandActionPause, nil)
 		if st.PositionMs != 1000 {
 			t.Fatalf("pause: %+v", st)
 		}
 	})
 	t.Run("SEEK from CONTENT_ENDED pauses; PLAY there is invalid", func(t *testing.T) {
 		p := seedParty(t, rdb, "h", withContent("c", 600000), withStatus(protocol.PartyStatusContentEnded))
-		if _, err := s.ApplyCmd(ctx, p.pid, "h", protocol.CommandActionPlay, nil); !isRejection(err, protocol.ErrorInvalidState) {
+		if _, err := applyState(s, ctx, p.pid, "h", protocol.CommandActionPlay, nil); !isRejection(err, protocol.ErrorInvalidState) {
 			t.Fatalf("play: %v", err)
 		}
-		st, _ := s.ApplyCmd(ctx, p.pid, "h", protocol.CommandActionSeek, ptr[int64](5000))
+		st, _ := applyState(s, ctx, p.pid, "h", protocol.CommandActionSeek, ptr[int64](5000))
 		if st.Status != protocol.PartyStatusPaused || st.PositionMs != 5000 {
 			t.Fatalf("seek: %+v", st)
 		}
 	})
 	t.Run("LOBBY is invalid, ENDED is PARTY_ENDED, missing party is PARTY_ENDED", func(t *testing.T) {
 		lobby := seedParty(t, rdb, "h")
-		if _, err := s.ApplyCmd(ctx, lobby.pid, "h", protocol.CommandActionPlay, nil); !isRejection(err, protocol.ErrorInvalidState) {
+		if _, err := applyState(s, ctx, lobby.pid, "h", protocol.CommandActionPlay, nil); !isRejection(err, protocol.ErrorInvalidState) {
 			t.Fatalf("lobby: %v", err)
 		}
 		ended := seedParty(t, rdb, "h", withStatus(protocol.PartyStatusEnded))
-		if _, err := s.ApplyCmd(ctx, ended.pid, "h", protocol.CommandActionPlay, nil); !isRejection(err, protocol.ErrorPartyEnded) {
+		if _, err := applyState(s, ctx, ended.pid, "h", protocol.CommandActionPlay, nil); !isRejection(err, protocol.ErrorPartyEnded) {
 			t.Fatalf("ended: %v", err)
 		}
-		if _, err := s.ApplyCmd(ctx, "404", "h", protocol.CommandActionPlay, nil); !isRejection(err, protocol.ErrorPartyEnded) {
+		if _, err := applyState(s, ctx, "404", "h", protocol.CommandActionPlay, nil); !isRejection(err, protocol.ErrorPartyEnded) {
 			t.Fatalf("missing: %v", err)
 		}
 	})
@@ -274,6 +278,10 @@ func TestSelectContent(t *testing.T) {
 	if m.State.Status != protocol.PartyStatusReady || *m.State.ContentId != "sintel" ||
 		m.State.DurationMs != 887983 || m.State.PositionMs != 0 || m.State.Seq != 1 {
 		t.Fatalf("state = %+v", m.State)
+	}
+	// A participant already in the room learns the new title from STATE itself.
+	if m.Content == nil || *m.Content != (protocol.Content{Id: "sintel", Title: "Sintel", DurationMs: 887983, PosterUrl: "https://example.test/sintel.jpg"}) {
+		t.Fatalf("content = %+v", m.Content)
 	}
 	// One PRESENCE UPDATED per member, each with ready reset and muted kept.
 	got := map[string]protocol.Participant{}
@@ -413,7 +421,7 @@ func TestRebroadcastIsElectedAcrossNodes(t *testing.T) {
 	b.rebroadcast(context.Background())
 	var m protocol.StateMessage
 	onA.expect(protocol.TypeState, &m)
-	if m.State.Seq != 5 {
+	if m.State.Seq != 5 || m.Content == nil {
 		t.Fatalf("rebroadcast state = %+v", m.State)
 	}
 	onA.expectQuiet(300 * time.Millisecond)
@@ -424,8 +432,16 @@ func TestRebroadcastTicks(t *testing.T) {
 	n := startNode(t, func(c *Config) { c.RebroadcastInterval = 100 * time.Millisecond })
 	p := seedParty(t, newRedis(t), "u_asha")
 	c, _ := n.connect(t, p.join("u_kabir", "d1"))
-	c.expect(protocol.TypeState, nil)
-	c.expect(protocol.TypeState, nil)
+	for i := 0; i < 2; i++ {
+		_, data, err := c.read(5 * time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// In the lobby, content is present and null.
+		if !strings.Contains(string(data), `"content":null`) {
+			t.Fatalf("lobby STATE = %s", data)
+		}
+	}
 }
 
 // Spec 002 §12 "slow consumer": blocked socket → closed 4408, others unaffected.
@@ -495,4 +511,10 @@ func TestContentRejectionMessages(t *testing.T) {
 			t.Errorf("%q → %q, want %q", reason, got, msg)
 		}
 	}
+}
+
+// applyState runs ApplyCmd and keeps the state, for tests of the script's semantics.
+func applyState(s *store.Store, ctx context.Context, pid, userId string, action protocol.CommandAction, seek *int64) (protocol.PartyState, error) {
+	live, err := s.ApplyCmd(ctx, pid, userId, action, seek)
+	return live.State, err
 }

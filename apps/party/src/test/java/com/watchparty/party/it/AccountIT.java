@@ -28,6 +28,31 @@ class AccountIT extends IntegrationTest {
         .isEqualTo("VALIDATION_FAILED");
   }
 
+  /** §1: register takes an optional display name, 1–40 characters after trimming. */
+  @Test
+  void registerUsesTheGivenDisplayName() {
+    String email = "u" + java.util.UUID.randomUUID() + "@example.test";
+    Api.Res reg = api.post("/v1/auth/register", null,
+        Map.of("email", email, "displayName", "  Priya S  "));
+    assertThat(reg.status()).isEqualTo(201);
+    assertThat(reg.body().get("displayName").asText()).isEqualTo("Priya S");
+    assertThat(api.post("/v1/auth/login", null, Map.of("email", email)).body()
+        .get("displayName").asText()).isEqualTo("Priya S");
+    assertThat(api.get("/v1/me", reg.body().get("token").asText()).body()
+        .get("displayName").asText()).isEqualTo("Priya S");
+
+    for (String bad : new String[] {"   ", "x".repeat(41)}) {
+      Api.Res r = api.post("/v1/auth/register", null,
+          Map.of("email", "u" + java.util.UUID.randomUUID() + "@example.test", "displayName", bad));
+      assertThat(r.status()).as(bad).isEqualTo(400);
+      assertThat(r.code()).as(bad).isEqualTo("VALIDATION_FAILED");
+    }
+    // 40 code points is the limit, counted as characters, not UTF-16 units.
+    assertThat(api.post("/v1/auth/register", null,
+        Map.of("email", "u" + java.util.UUID.randomUUID() + "@example.test",
+            "displayName", "😀".repeat(40))).status()).isEqualTo(201);
+  }
+
   @Test
   void meReportsSubscriptionAndRole() {
     JsonNode asha = api.get("/v1/me", api.login(ASHA)).body();

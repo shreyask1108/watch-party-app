@@ -18,6 +18,10 @@ public class RecordingEventPublisher implements EventPublisher {
     return events.stream().filter(e -> e.type().equals(type)).toList();
   }
 
+  public List<Event> all() {
+    return List.copyOf(events);
+  }
+
   public void clear() {
     events.clear();
   }

@@ -101,6 +101,6 @@ When asked to implement `plans/NNN-*.md`:
 8. A plan is done only when its "Done when" criteria are met and CI is green.
 
 ## Status
-Product spec 001 and technical specs 000–004 are approved. Plans 001–011
+Product spec 001 and technical specs 000–005 are approved. Plans 001–011
 are approved. Implementation starts with `plans/001-scaffold-plan.md`;
 see `plans/README.md` for build order.

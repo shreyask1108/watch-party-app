@@ -2,7 +2,7 @@
 -- KEYS[1] party:{pid}:state   KEYS[2] party:{pid}:members
 -- ARGV[1] user_id  ARGV[2] device_id  ARGV[3] device label ('' if none)
 -- ARGV[4] force hand-off ('1' or '0')  ARGV[5] channel party:{pid}
--- ARGV[6] members TTL, seconds
+-- ARGV[6] members TTL, seconds  ARGV[7] reconnect mode ('1': never add a seat, §5.3)
 -- Members values are "device_id|status|label". Seats are keyed on user_id:
 -- rejoin, hand-off, and seat-hold reconnect never change HLEN.
 local state, members = KEYS[1], KEYS[2]
@@ -13,6 +13,8 @@ if not status then return {'NO_STATE'} end
 if status == 'ENDED' then return {'ENDED'} end
 
 local current = redis.call('HGET', members, uid)
+-- Reconnect checks membership; only a first join with an invite adds a seat.
+if not current and ARGV[7] == '1' then return {'NOT_MEMBER'} end
 if current then
   local d, s, l = string.match(current, '^([^|]*)|([^|]*)|?(.*)$')
   if d == device then return {'OK', 'SAME'} end

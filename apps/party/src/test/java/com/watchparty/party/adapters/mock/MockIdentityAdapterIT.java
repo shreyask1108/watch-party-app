@@ -19,7 +19,7 @@ class MockIdentityAdapterIT extends IntegrationTest {
   @Test
   void registrationSurvivesARestartOfTheAdapter() {
     String email = "u" + UUID.randomUUID() + "@example.test";
-    IdentityPort.Session registered = new MockIdentityAdapter(seed, jwt, db).register(email);
+    IdentityPort.Session registered = new MockIdentityAdapter(seed, jwt, db).register(email, null);
 
     IdentityPort restarted = new MockIdentityAdapter(seed, jwt, db);
     IdentityPort.Session again = restarted.login(" " + email.toUpperCase() + " ");

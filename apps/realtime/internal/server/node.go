@@ -160,11 +160,11 @@ func (n *Node) rebroadcast(ctx context.Context) {
 		if err != nil || !won {
 			continue
 		}
-		state, ok, err := n.store.ReadState(ctx, pid)
+		live, ok, err := n.store.ReadState(ctx, pid)
 		if err != nil || !ok {
 			continue
 		}
-		n.publish(ctx, pid, protocol.StateMessage{Type: protocol.TypeState, State: state})
+		n.publish(ctx, pid, live.Message())
 	}
 }
 

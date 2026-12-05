@@ -17,10 +17,15 @@ import java.util.Optional;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
-/** {@code POST /v1/parties/{id}/join} (specs/technical/003-party-service.md §5). */
+/**
+ * {@code POST /v1/parties/{id}/join}, the first join with an invite (specs/technical/003-party-service.md
+ * §5), and {@code POST /v1/parties/{id}/reconnect}, every later connection, checked against
+ * membership instead (§5.3).
+ */
 @Service
 public class JoinService {
   private final Invites invites;
+  private final PartyRepository parties;
   private final Rehydrator rehydrator;
   private final LiveParty live;
   private final ParticipantRepository participants;
@@ -32,6 +37,7 @@ public class JoinService {
 
   public JoinService(
       Invites invites,
+      PartyRepository parties,
       Rehydrator rehydrator,
       LiveParty live,
       ParticipantRepository participants,
@@ -41,6 +47,7 @@ public class JoinService {
       PublicUrls urls,
       EventPublisher events) {
     this.invites = invites;
+    this.parties = parties;
     this.rehydrator = rehydrator;
     this.live = live;
     this.participants = participants;
@@ -54,7 +61,10 @@ public class JoinService {
   public record Request(
       String inviteToken, String deviceId, String deviceLabel, boolean forceHandoff) {}
 
-  public record Response(String wsUrl, String ticket) {}
+  public record ReconnectRequest(String deviceId, String deviceLabel, boolean forceHandoff) {}
+
+  /** {@code title} and the current {@code inviteUrl} are for the room's header and copy button. */
+  public record Response(String wsUrl, String ticket, String title, String inviteUrl) {}
 
   public Response join(AuthUser caller, long partyId, Request req) {
     // 1.
@@ -103,15 +113,11 @@ public class JoinService {
       case LiveParty.Claim.Ok ok -> {}
       case LiveParty.Claim.Full f ->
           throw new ApiException(ErrorCode.PARTY_FULL, "This party is full.");
-      case LiveParty.Claim.DeviceConflict d -> {
-        Map<String, Object> extra = new HashMap<>();
-        extra.put("deviceLabel", d.deviceLabel());
-        throw new ApiException(
-            ErrorCode.DEVICE_CONFLICT, "You're already in this party on another device.", extra);
-      }
+      case LiveParty.Claim.DeviceConflict d -> throw deviceConflict(d);
       case LiveParty.Claim.Ended e -> throw PartyErrors.ended();
       case LiveParty.Claim.NoState n ->
           throw new ApiException(ErrorCode.UNAVAILABLE, "Please try again.");
+      case LiveParty.Claim.NotMember n -> throw new IllegalStateException("join never checks membership");
     }
     boolean newSeat = "NEW".equals(((LiveParty.Claim.Ok) claim).kind());
     // 6. Durable participant record. Give back a seat we just took if this fails.
@@ -138,6 +144,51 @@ public class JoinService {
     props.put("rejoin", rejoin);
     events.publish(new Event(Event.PARTICIPANT, "participant_joined", partyId, caller.userId(), props));
     // 9.
-    return new Response(urls.ws(), ticket);
+    return response(row, ticket);
+  }
+
+  /** §5.3: a fresh ticket for a current member. No invite, no seat added, no event. */
+  public Response reconnect(AuthUser caller, long partyId, ReconnectRequest req) {
+    // 1.
+    if (caller.isAdmin()) {
+      throw new ApiException(ErrorCode.ADMIN_ACCOUNT, "Admin accounts can't join parties.");
+    }
+    // 2.
+    PartyRow row = parties.find(partyId).orElseThrow(PartyErrors::notFound);
+    if (row.isEnded()) {
+      throw PartyErrors.ended();
+    }
+    // 3. Membership is the seat in Redis (000 §4a). No state means no seat.
+    Identity user = identity.find(caller.userId()).orElseThrow(PartyErrors::unauthorized);
+    String label = req.deviceLabel() == null ? "" : req.deviceLabel();
+    LiveParty.Claim claim =
+        live.claimSeat(partyId, caller.userId(), req.deviceId(), label, req.forceHandoff(), true);
+    switch (claim) {
+      case LiveParty.Claim.Ok ok -> {}
+      case LiveParty.Claim.NotMember n -> throw notParticipant();
+      case LiveParty.Claim.NoState n -> throw notParticipant();
+      case LiveParty.Claim.Ended e -> throw PartyErrors.ended();
+      case LiveParty.Claim.DeviceConflict d -> throw deviceConflict(d);
+      case LiveParty.Claim.Full f -> throw new IllegalStateException("reconnect never adds a seat");
+    }
+    // 4–5.
+    String ticket = live.issueTicket(partyId, caller.userId(), req.deviceId(), user.displayName());
+    return response(row, ticket);
+  }
+
+  private Response response(PartyRow row, String ticket) {
+    return new Response(urls.ws(), ticket, row.title(), urls.invite(row.inviteToken()));
+  }
+
+  private static ApiException notParticipant() {
+    return new ApiException(
+        ErrorCode.NOT_PARTICIPANT, "You're no longer in this party. Open the invite link to join again.");
+  }
+
+  private static ApiException deviceConflict(LiveParty.Claim.DeviceConflict d) {
+    Map<String, Object> extra = new HashMap<>();
+    extra.put("deviceLabel", d.deviceLabel());
+    return new ApiException(
+        ErrorCode.DEVICE_CONFLICT, "You're already in this party on another device.", extra);
   }
 }
