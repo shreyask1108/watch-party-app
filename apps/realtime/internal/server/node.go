@@ -59,6 +59,7 @@ type Config struct {
 	ReactionsPerSecond int
 
 	// HeartbeatTimeout drops a silent socket: 3 missed 5s heartbeats (002 §7.1).
+	// The liveness sweeper uses the same limit for members whose node is gone.
 	HeartbeatTimeout time.Duration
 	// SeatHold is how long a dropped participant keeps their seat (002 §7.2: 60s).
 	SeatHold time.Duration
@@ -158,7 +159,7 @@ func New(cfg Config) *Node {
 		cancel:  cancel,
 		token:   strconv.FormatUint(rand.Uint64(), 36),
 	}
-	n.sweepers = []sweeper{{name: "seats", run: n.sweepSeats}}
+	n.sweepers = []sweeper{{name: "seats", run: n.sweepSeats}, {name: "liveness", run: n.sweepLiveness}}
 	n.react = newReactions(cfg.ReactionWindow, func(pid string, m protocol.ReactionsMessage) { n.publish(n.bg, pid, m) })
 	return n
 }
@@ -289,7 +290,7 @@ func (n *Node) ServeWS(w http.ResponseWriter, r *http.Request) {
 	ticket, err := n.store.RedeemTicket(ctx, r.URL.Query().Get("ticket"))
 	previous := ""
 	if err == nil {
-		previous, err = n.store.Connect(ctx, ticket)
+		previous, err = n.store.Connect(ctx, ticket, n.now())
 	}
 	switch {
 	case err == nil:

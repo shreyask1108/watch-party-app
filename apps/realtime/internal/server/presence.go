@@ -24,7 +24,7 @@ func (n *Node) handleHeartbeat(ctx context.Context, c *conn, m *protocol.Heartbe
 	now := n.now()
 	credit := min(max(now-c.lastBeat, 0), maxWatchCreditMs)
 	c.lastBeat = now
-	restored, err := n.store.Heartbeat(ctx, c.ticket.Pid, c.ticket.UserId, c.ticket.DeviceId, credit)
+	restored, err := n.store.Heartbeat(ctx, c.ticket.Pid, c.ticket.UserId, c.ticket.DeviceId, credit, now)
 	if err != nil {
 		// Informational: no reply. The next heartbeat tries again.
 		n.log.Warn("heartbeat failed", "party", c.ticket.Pid, "err", err)

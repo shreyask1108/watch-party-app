@@ -526,3 +526,128 @@ func TestHeartbeatValidation(t *testing.T) {
 		t.Fatalf("bad heartbeat: %+v", e)
 	}
 }
+
+// kill simulates the node dying outright: no disconnect handling runs for
+// its sockets, so their members stay CONNECTED in Redis.
+func (n *testNode) kill() {
+	for _, c := range n.hub.all() {
+		c.markEnding("KILLED")
+	}
+	n.stop()
+}
+
+func (n *testNode) sweepLivenessNow() {
+	ctx := context.Background()
+	n.store.Client().Del(ctx, "sweeper:liveness:lock")
+	n.sweep(ctx, n.sweepers[1])
+}
+
+// A node killed outright leaves its members CONNECTED; the liveness sweeper
+// on another node holds their seats once no heartbeat has arrived for 15s.
+func TestLivenessCatchesAHardKilledNode(t *testing.T) {
+	clock := newFakeTime()
+	a, b := startNode(t, withFakeTime(clock)), startNode(t, withFakeTime(clock))
+	p := seedParty(t, newRedis(t), "u_asha")
+	host, _ := b.connect(t, p.join("u_asha", "d1"))
+	a.connect(t, p.join("u_kabir", "phone"))
+
+	a.kill()
+	if m := p.member("u_kabir"); m != "phone|CONNECTED|" {
+		t.Fatalf("after kill: member = %q", m)
+	}
+
+	clock.advance(14 * time.Second)
+	host.send(protocol.HeartbeatMessage{Type: protocol.TypeHeartbeat, State: protocol.HeartbeatStatePaused})
+	b.sweepLivenessNow()
+	host.quiet(100 * time.Millisecond)
+
+	clock.advance(2 * time.Second)
+	b.sweepLivenessNow()
+	if got := host.expectPresence(protocol.PresenceEventUpdated); got.UserId != "u_kabir" || got.Presence != protocol.PresenceReconnecting {
+		t.Fatalf("after 16s: %+v", got)
+	}
+	if d := p.seatTimer("u_kabir"); d != clock.now()+60_000 {
+		t.Fatalf("seat deadline = %d, want %d", d, clock.now()+60_000)
+	}
+	var g dto.Metric
+	_ = b.metrics.sweeperLag.WithLabelValues("liveness").Write(&g)
+	if lag := g.GetGauge().GetValue(); lag < 1 {
+		t.Fatalf("liveness lag = %vs, want ≥ 1s", lag)
+	}
+
+	// The normal seat hold follows: reconnect keeps the seat.
+	b.connect(t, p.ticket("u_kabir", "phone"))
+	if p.member("u_kabir") != "phone|CONNECTED|" || p.seatTimer("u_kabir") != 0 {
+		t.Fatalf("member = %q, timer = %d", p.member("u_kabir"), p.seatTimer("u_kabir"))
+	}
+}
+
+// Members heartbeating on a live node are never touched; a stale host is
+// held without a seat timer (host absence is host grace, plan 008).
+func TestLivenessSparesLiveMembersAndTheHostSeat(t *testing.T) {
+	clock := newFakeTime()
+	a, b := startNode(t, withFakeTime(clock)), startNode(t, withFakeTime(clock))
+	p := seedParty(t, newRedis(t), "u_asha")
+	a.connect(t, p.join("u_asha", "d1"))
+	kabir, _ := b.connect(t, p.join("u_kabir", "phone"))
+
+	a.kill()
+	clock.advance(10 * time.Second)
+	kabir.send(protocol.HeartbeatMessage{Type: protocol.TypeHeartbeat, State: protocol.HeartbeatStatePaused})
+	clock.advance(6 * time.Second)
+	b.sweepLivenessNow()
+
+	if got := kabir.expectPresence(protocol.PresenceEventUpdated); got.UserId != "u_asha" || got.Presence != protocol.PresenceReconnecting {
+		t.Fatalf("host after 16s: %+v", got)
+	}
+	if p.seatTimer("u_asha") != 0 {
+		t.Fatal("host seat is on the seat timer")
+	}
+	kabir.quiet(100 * time.Millisecond)
+	if m := p.member("u_kabir"); m != "phone|CONNECTED|" {
+		t.Fatalf("live member = %q", m)
+	}
+}
+
+// A drained member is stale only after the drain window: one that follows its
+// hint never gets a seat hold, one that never returns is caught (002 §11).
+func TestLivenessCatchesADrainedMemberWhoNeverReturns(t *testing.T) {
+	clock := newFakeTime()
+	drained := startNode(t, withFakeTime(clock), func(c *Config) {
+		c.DrainHintSpread = 10 * time.Millisecond
+		c.DrainWait = 2 * time.Second
+	})
+	other := startNode(t, withFakeTime(clock))
+	p := seedParty(t, newRedis(t), "u_asha")
+	drained.connect(t, p.join("u_asha", "d1"))
+	kabir, _ := drained.connect(t, p.join("u_kabir", "phone"))
+
+	// Follows its hint: closes once the hint arrives.
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for {
+			_, data, err := kabir.ws.Read(ctx)
+			if err != nil || strings.Contains(string(data), "RECONNECT_HINT") {
+				_ = kabir.ws.Close(websocket.StatusNormalClosure, "reconnect hint")
+				return
+			}
+		}
+	}()
+	drained.Drain(context.Background())
+	if m := p.member("u_kabir"); m != "phone|CONNECTED|" {
+		t.Fatalf("after drain: member = %q", m)
+	}
+
+	// 16s: past the usual 15s, but within the 2s drain window on top of it.
+	clock.advance(16 * time.Second)
+	other.sweepLivenessNow()
+	if m := p.member("u_kabir"); m != "phone|CONNECTED|" {
+		t.Fatalf("within the drain window: member = %q", m)
+	}
+	clock.advance(2 * time.Second)
+	other.sweepLivenessNow()
+	if m := p.member("u_kabir"); m != "phone|RECONNECTING|" || p.seatTimer("u_kabir") == 0 {
+		t.Fatalf("after the drain window: member = %q, timer = %d", p.member("u_kabir"), p.seatTimer("u_kabir"))
+	}
+}

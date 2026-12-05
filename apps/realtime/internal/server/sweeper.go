@@ -71,14 +71,51 @@ func (n *Node) sweepSeats(ctx context.Context, now int64) (int64, error) {
 	}
 }
 
+// sweepLiveness catches members still marked CONNECTED or BUFFERING with no
+// heartbeat on any node for HeartbeatTimeout: their node died without
+// running its disconnect handling, or a drained client never came back. They
+// get the same seat hold as a drop (002 §7.1, §7.2, §8).
+func (n *Node) sweepLiveness(ctx context.Context, now int64) (int64, error) {
+	cutoff := now - n.cfg.HeartbeatTimeout.Milliseconds()
+	var lag int64
+	for {
+		due, err := n.store.StaleBeats(ctx, cutoff, sweepBatch)
+		if err != nil {
+			return lag, err
+		}
+		if len(due) > 0 && lag == 0 {
+			lag = cutoff - due[0].Deadline
+		}
+		for _, d := range due {
+			p, err := n.store.ExpireBeat(ctx, d, cutoff, now+n.cfg.SeatHold.Milliseconds())
+			if err != nil {
+				return lag, err
+			}
+			if p != nil {
+				n.publishPresence(ctx, d.Pid, protocol.PresenceEventUpdated, *p)
+			}
+		}
+		if len(due) < sweepBatch || ctx.Err() != nil {
+			return lag, ctx.Err()
+		}
+	}
+}
+
 // Drain is the graceful shutdown (002 §11): fail /readyz, hint every socket
 // to reconnect at a jittered moment, wait for them to go, close the rest with
 // 1012, and release sweeper locks. Sockets ended by the drain hold no seat.
 func (n *Node) Drain(ctx context.Context) {
 	n.draining.Store(true)
 	spread := n.cfg.DrainHintSpread.Milliseconds()
+	// A drained member only goes stale after the drain window, so the
+	// liveness sweeper catches one that never reconnects but not one
+	// following its hint (002 §11).
+	beatAt := n.now() + n.cfg.DrainWait.Milliseconds()
 	for _, c := range n.hub.all() {
 		c.markEnding(endingDrain)
+		if err := n.store.DeferBeat(ctx, c.ticket.Pid, c.ticket.UserId, beatAt); err != nil {
+			n.log.Warn("drain beat failed", "party", c.ticket.Pid, "user", c.ticket.UserId, "err", err)
+		}
 		n.send(c, protocol.ReconnectHintMessage{Type: protocol.TypeReconnectHint, AfterMs: rand.Int64N(spread + 1)})
 	}
 	wait, cancel := context.WithTimeout(ctx, n.cfg.DrainWait)
