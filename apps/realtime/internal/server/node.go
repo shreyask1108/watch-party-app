@@ -184,7 +184,11 @@ func New(cfg Config) *Node {
 		{name: "content", run: n.sweepContent},
 		{name: "idle", run: n.sweepIdle},
 	}
-	n.react = newReactions(cfg.ReactionWindow, func(pid string, m protocol.ReactionsMessage) { n.publish(n.bg, pid, m) })
+	n.react = newReactions(cfg.ReactionWindow, func(pid string, m protocol.ReactionsMessage) {
+		n.publish(n.bg, pid, m)
+		// One event per window, with no user (002 §6, 004 §3).
+		n.emit(events.TopicInteraction, "reactions", pid, "", map[string]any{"counts": m.Counts})
+	})
 	return n
 }
 

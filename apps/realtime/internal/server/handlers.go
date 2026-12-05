@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/events"
 	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/partysvc"
 	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/store"
 	protocol "github.com/shreyask1108/watch-party-app/packages/protocol/go"
@@ -87,12 +88,15 @@ func (n *Node) handleCmd(ctx context.Context, c *conn, m *protocol.CmdMessage) {
 	if m.Action == protocol.CommandActionSeek {
 		seek = m.PositionMs
 	}
-	live, err := n.store.ApplyCmd(ctx, c.ticket.Pid, c.ticket.UserId, m.Action, seek, n.now())
+	live, fromMs, err := n.store.ApplyCmd(ctx, c.ticket.Pid, c.ticket.UserId, m.Action, seek, n.now())
 	if err != nil {
 		n.storeFailure(c, "CMD", err, &ref)
 		return
 	}
 	n.publish(ctx, c.ticket.Pid, live.Message())
+	n.emit(events.TopicPlayback, "playback_command", c.ticket.Pid, c.ticket.UserId, map[string]any{
+		"action": string(m.Action), "fromMs": fromMs, "toMs": live.State.PositionMs,
+	})
 }
 
 // handleSelectContent is 002 §3.5.
@@ -141,8 +145,9 @@ func (n *Node) handleSelectContent(ctx context.Context, c *conn, m *protocol.Sel
 		return
 	}
 	// 5. STATE (with the new content), then one PRESENCE UPDATED per member:
-	// everyone's ready is now false.
+	// everyone's ready is now false. 6. content_selected.
 	n.publish(ctx, c.ticket.Pid, live.Message())
+	n.emit(events.TopicLifecycle, "content_selected", c.ticket.Pid, c.ticket.UserId, map[string]any{"contentId": m.ContentId})
 	ps, err := n.store.ReadParticipants(ctx, c.ticket.Pid, live.State.HostUserId)
 	if err != nil {
 		n.log.Warn("participants read failed", "party", c.ticket.Pid, "err", err)

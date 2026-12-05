@@ -174,6 +174,17 @@ func (r *recorder) all() []events.Event {
 	return append([]events.Event(nil), r.events...)
 }
 
+// events lists the analytics events of one type this party produced on n.
+func (p *party) events(n *testNode, typ string) []events.Event {
+	var out []events.Event
+	for _, e := range n.events.all() {
+		if e.Type == typ && e.PartyId == p.pid {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 const jwtSecret = "dev-only-secret-change-me-0123456789abcdef"
 
 // bearer mints a token the way the party service does (003 §1).

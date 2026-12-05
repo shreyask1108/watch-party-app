@@ -14,7 +14,12 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
-const TopicInteraction = "party.interaction"
+// Topics (004 §3).
+const (
+	TopicLifecycle   = "party.lifecycle"
+	TopicPlayback    = "party.playback"
+	TopicInteraction = "party.interaction"
+)
 
 // Event is one analytics event before it is enveloped. Props carry
 // pseudonymous metadata only: never chat text.

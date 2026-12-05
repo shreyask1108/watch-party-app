@@ -519,6 +519,6 @@ func TestContentRejectionMessages(t *testing.T) {
 
 // applyState runs ApplyCmd and keeps the state, for tests of the script's semantics.
 func applyState(s *store.Store, ctx context.Context, pid, userId string, action protocol.CommandAction, seek *int64) (protocol.PartyState, error) {
-	live, err := s.ApplyCmd(ctx, pid, userId, action, seek, time.Now().UnixMilli())
+	live, _, err := s.ApplyCmd(ctx, pid, userId, action, seek, time.Now().UnixMilli())
 	return live.State, err
 }

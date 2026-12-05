@@ -8,9 +8,6 @@ import (
 	protocol "github.com/shreyask1108/watch-party-app/packages/protocol/go"
 )
 
-// TopicLifecycle carries party_ended (004 §3).
-const TopicLifecycle = "party.lifecycle"
-
 // hostAbsent starts host grace once the host is RECONNECTING (002 §7.3):
 // STATE (it carries hostAbsentSince and graceDeadline, so any one STATE is
 // enough to render), then HOST_ABSENT. Playback is untouched.
@@ -47,14 +44,11 @@ func (n *Node) hostReturned(ctx context.Context, pid, hostId string) error {
 
 // partyEnded runs the end sequence after end_party.lua (002 §9): STATE and
 // PARTY_ENDED to everyone (each node closes its sockets EndedLinger later,
-// see hub.deliver), finalize, and party_ended to analytics.
+// see hub.deliver), then finalize. Finalize emits party_ended: it has the
+// party's created_at for durationMs, and does so exactly once (003 §6a).
 func (n *Node) partyEnded(ctx context.Context, pid string, e store.Ended) {
 	n.publish(ctx, pid, e.Message())
 	n.publish(ctx, pid, protocol.PartyEndedMessage{Type: protocol.TypePartyEnded, Reason: e.Reason})
-	n.cfg.Events.Publish(events.Event{
-		Topic: TopicLifecycle, Type: "party_ended", PartyId: pid,
-		Props: map[string]any{"reason": string(e.Reason), "peakParticipants": e.PeakParticipants},
-	})
 	// Frees the host's active-party slot (003 §3 step 4) and flushes watch time (004 §4).
 	n.goBackground(func() { n.finalize(pid, e.Reason, e.PeakParticipants) })
 }
@@ -79,6 +73,7 @@ func (n *Node) sweepContent(ctx context.Context, now int64) (int64, error) {
 		live, ok, err := n.store.EndContent(ctx, d, now, n.cfg.IdleAfter)
 		if err == nil && ok {
 			n.publish(ctx, d.Pid, live.Message())
+			n.emit(events.TopicLifecycle, "content_ended", d.Pid, "", map[string]any{"contentId": deref(live.State.ContentId)})
 		}
 		return err
 	})
@@ -119,9 +114,15 @@ func (n *Node) sweepParties(ctx context.Context, now int64, due func(context.Con
 	}
 }
 
-func deref(p *int64) int64 {
+func deref[T any](p *T) T {
+	var zero T
 	if p == nil {
-		return 0
+		return zero
 	}
 	return *p
+}
+
+// emit sends one analytics event; never blocks (004 §1).
+func (n *Node) emit(topic, typ, pid, uid string, props map[string]any) {
+	n.cfg.Events.Publish(events.Event{Topic: topic, Type: typ, PartyId: pid, UserId: uid, Props: props})
 }
