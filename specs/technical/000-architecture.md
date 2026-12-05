@@ -133,7 +133,13 @@ party:{id}:state
   capacity      integer
   host_absent_since          integer | ""
   grace_deadline             integer | ""
-  position_at_host_disconnect integer | ""
+  position_at_host_disconnect integer | "" — kept after the host returns,
+                               for the "jump back" offer
+  host_absences string | "" — comma-separated start times (server epoch ms)
+                of the host's absences in the last 10 minutes; the flap cap
+                counts them (`002` §7.3)
+  end_reason    "" | HOST_ENDED | HOST_TIMEOUT | IDLE | ABANDONED — set
+                with status ENDED
   content       JSON | "" — `{id, title, durationMs, posterUrl}` of the current
                 title; never a playback URL (each viewer fetches its own,
                 `003-party-service.md` §9d)
@@ -191,7 +197,7 @@ slot — required for multi-key Lua scripts and for a single ordering point.
 | `seat:reconnect` | sorted set | `pid:user_id` scored by seat-release deadline | — |
 | `heartbeats` | sorted set | `pid:user_id` scored by last heartbeat or connect; the liveness sweeper finds stale members from it (`002` §8) | — |
 | `content:ends` | sorted set | `party_id` scored by projected content end | — |
-| `idle:deadlines` | sorted set | `party_id` scored by idle-close deadline | — |
+| `idle:deadlines` | sorted set | `party_id` scored by idle-close deadline. Written by the party service when it seeds state (empty-party check, `003` §3 step 9) and by realtime on entering `CONTENT_ENDED` | — |
 | `invite:{token}` | string | → `party_id` | party lifetime |
 | `wsticket:{ticket}` | string | → JSON `{pid, userId, deviceId, displayName}`; issued by join (first) and reconnect (members) | 60s, deleted on use |
 | `idem:{key}` | string | `user_id\|PENDING` in-flight marker, then `user_id\|{stored create response}` | 30s marker, 24h response |
@@ -208,6 +214,12 @@ hash tag — the party with id 1234 uses `party:{1234}:state` and channel
 sorted sets (four timer keys and `heartbeats`) live on their own slot;
 sweepers read them, then act on per-party keys individually.
 
+**Host-absence history is shared state.** The flap cap's episode history
+(`host_absences`, §5.1) lives in the state hash, not in any node's memory:
+a host who drops on one node and reconnects through another keeps the
+repeated-drop penalty, and the script that starts an absence reads and
+trims it on the party's slot.
+
 **Lua and timer sets.** No Lua script touches both a party key and a global
 sorted set (`seat:reconnect`, `grace:deadlines`, `content:ends`,
 `idle:deadlines`, `heartbeats`): in cluster mode they live on different slots, and a
@@ -215,7 +227,12 @@ script may only touch keys on one slot. Timer-set writes run as separate
 commands around the script: `ZADD` **before** the state change, `ZREM`
 **after** it. A crash between the two leaves at worst a stale timer entry,
 which is harmless because every sweeper re-checks party state in its own
-Lua script before acting (`002-realtime-service.md` §8).
+Lua script before acting (`002-realtime-service.md` §8). When the deadline
+is decided inside the script, the `ZADD` before uses the earliest score it
+could be and the entry is re-scored after; a sweeper that finds an entry
+not yet due re-scores it rather than removing it. A sweeper removes an
+entry only if its score is unchanged since it read it, so a newer deadline
+written meanwhile survives.
 
 ## 7. Postgres schema (summary)
 
