@@ -1,6 +1,6 @@
 # 001 — Watch Party
 
-**Status:** Draft
+**Status:** Approved
 **Owner:** @shreyask1108
 **Created:** 2026-12-05
 
@@ -132,7 +132,10 @@ A party has exactly one host. Host control cannot be transferred.
 - An unintentional host disconnect starts a **5-minute** grace window
 - Playback **continues** during the window; no one can issue commands
 - All participants see a countdown
-- Host reconnecting within the window restores control
+- Host reconnecting within the window restores full control, **including the
+  ability to rewind** to any earlier position
+- On reconnect the host is offered a one-tap jump back to the position at which
+  they dropped (`position_at_host_disconnect`)
 - On expiry the party ends and participants return to the home screen
 - An explicit "End party" closes immediately, with no grace window
 
@@ -219,20 +222,18 @@ claim about this feature's impact.
   operational database
 - Consent and retention policy per India's DPDP Act
 
-## 11. Open questions
+## 11. Resolved questions
 
-| # | Question | Status |
+| # | Question | Resolution |
 |---|---|---|
-| 1 | Playback behaviour during the host grace window — continue, pause, or pause with participant resume? | **Open** — blocks FR-7 and AC-8 |
+| 1 | Participant reconnect grace | **60s seat hold** in a `RECONNECTING` state |
+| 2 | Participant video quality ceiling | **Capped at 720p** regardless of host tier |
+| 3 | Host "approve joiners" toggle | **Not in v1**; capacity and link revoke are the controls |
+| 4 | Abuse cap on hosting | **3 concurrent**, **10/day** per subscriber |
+| 5 | Playback during the host grace window | **Continues.** Pausing would penalise every participant for one person's network. See FR-7, AC-8 |
+| 6 | Can a returning host rewind? | **Yes** — full seek authority, plus a one-tap jump back to `position_at_host_disconnect` |
 
-### Resolved
-
-| Question | Decision |
-|---|---|
-| Participant reconnect grace | 60s seat hold in `RECONNECTING` state |
-| Participant quality ceiling | Capped at 720p regardless of host tier |
-| "Approve joiners" host toggle | Not in v1 |
-| Host abuse cap | 3 concurrent parties, 10 per day |
+No open questions remain. Changes from here require a spec revision.
 
 ## 12. Decision log
 
@@ -245,3 +246,6 @@ claim about this feature's impact.
 | Chat discarded at party end | No durable storage cost, no moderation liability, no retention policy for data nobody reads |
 | Content end does not end the party | Post-film conversation is a feature, not an edge case |
 | Login required to join | A durable `user_id` is a prerequisite for conversion attribution |
+| Returning host keeps full seek authority | Host owns the timeline; a rewind after reconnect is an ordinary seek, not a special case |
+| 60s participant seat hold | A lift ride should not cost a seat in a capacity-capped party |
+| 720p participant cap | Prevents a party being a route to free premium-quality playback |
