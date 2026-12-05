@@ -4,18 +4,23 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/auth"
+	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/events"
 	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/httpapi"
 	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/partysvc"
 	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/server"
+	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/snowflake"
 	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/store"
 )
 
@@ -31,9 +36,43 @@ func main() {
 	rdb := redis.NewClient(opts)
 	defer rdb.Close()
 
+	// Shared with the party service, which issues the tokens. Dev default only.
+	verifier, err := auth.NewVerifier(envOr("JWT_SECRET", "dev-only-secret-change-me-0123456789abcdef"))
+	if err != nil {
+		slog.Error("bad JWT_SECRET", "err", err)
+		os.Exit(1)
+	}
+
+	var publisher events.Publisher = events.Nop{}
+	if brokers := os.Getenv("KAFKA_BROKERS"); brokers != "" {
+		k, err := events.NewKafka(strings.Split(brokers, ","), slog.Default())
+		if err != nil {
+			slog.Error("kafka client", "err", err)
+			os.Exit(1)
+		}
+		defer k.Close()
+		publisher = k
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// A worker id no other live node holds, so chat msgIds never collide (002 §5).
+	host, _ := os.Hostname()
+	lease, err := snowflake.Acquire(ctx, rdb, fmt.Sprintf("%s-%d", host, os.Getpid()), func(err error) {
+		slog.Error("snowflake lease", "err", err)
+	})
+	if err != nil {
+		slog.Error("snowflake worker lease", "err", err)
+		os.Exit(1)
+	}
+
 	node := server.New(server.Config{
-		Store: store.New(rdb),
-		Party: partysvc.New(envOr("PARTY_INTERNAL_URL", "http://localhost:8080")),
+		Store:  store.New(rdb),
+		Party:  partysvc.New(envOr("PARTY_INTERNAL_URL", "http://localhost:8080")),
+		Ids:    snowflake.NewGenerator(lease.Worker),
+		Events: publisher,
+		Auth:   verifier,
 	})
 	node.Start()
 
@@ -42,9 +81,6 @@ func main() {
 		Handler:           httpapi.NewMux(node),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	go func() {
 		slog.Info("listening", "addr", addr)

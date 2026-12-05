@@ -36,8 +36,20 @@ func Channel(pid string) string { return "party:{" + pid + "}" }
 func stateKey(pid string) string       { return Channel(pid) + ":state" }
 func membersKey(pid string) string     { return Channel(pid) + ":members" }
 func profilesKey(pid string) string    { return Channel(pid) + ":profiles" }
+func chatKey(pid string) string        { return Channel(pid) + ":chat" }
+func kickedKey(pid string) string      { return Channel(pid) + ":kicked" }
 func rebroadcastKey(pid string) string { return Channel(pid) + ":rebroadcast" }
 func ticketKey(ticket string) string   { return "wsticket:" + ticket }
+
+// dedupKey embeds the literal party hash tag, so the chat script stays on one slot.
+func dedupKey(pid, clientMsgId string) string { return "chat:dedup:{" + pid + "}:" + clientMsgId }
+func chatLimitKey(uid string) string          { return "ratelimit:chat:" + uid }
+
+const (
+	// ChatCap is the stored window (002 §5); SnapshotChat what SNAPSHOT carries.
+	ChatCap      = 1000
+	SnapshotChat = 50
+)
 
 //go:embed lua/*.lua
 var luaFS embed.FS
@@ -55,6 +67,10 @@ var (
 	applyCmdScript      = script("apply_cmd.lua")
 	selectContentScript = script("select_content.lua")
 	endPartyScript      = script("end_party.lua")
+	chatScript          = script("chat.lua")
+	tokenBucketScript   = script("token_bucket.lua")
+	muteScript          = script("mute.lua")
+	kickScript          = script("kick.lua")
 )
 
 // Rejection is a script's refusal, carrying the protocol error code to send.
@@ -140,6 +156,7 @@ type Snapshot struct {
 	State        protocol.PartyState
 	Participants []protocol.Participant
 	Content      *protocol.Content
+	Chat         []protocol.ChatMessage
 }
 
 // ReadSnapshot reads state, members, and profiles together. All three share a
@@ -149,6 +166,7 @@ func (s *Store) ReadSnapshot(ctx context.Context, pid string) (Snapshot, error) 
 	stateCmd := pipe.HGetAll(ctx, stateKey(pid))
 	membersCmd := pipe.HGetAll(ctx, membersKey(pid))
 	profilesCmd := pipe.HGetAll(ctx, profilesKey(pid))
+	chatCmd := pipe.LRange(ctx, chatKey(pid), -SnapshotChat, -1)
 	if _, err := pipe.Exec(ctx); err != nil {
 		return Snapshot{}, err
 	}
@@ -165,7 +183,149 @@ func (s *Store) ReadSnapshot(ctx context.Context, pid string) (Snapshot, error) 
 		State:        state,
 		Participants: participants(membersCmd.Val(), profilesCmd.Val(), state.HostUserId),
 		Content:      content,
+		Chat:         decodeChat(chatCmd.Val()),
 	}, nil
+}
+
+func decodeChat(raw []string) []protocol.ChatMessage {
+	out := make([]protocol.ChatMessage, 0, len(raw))
+	for _, r := range raw {
+		var m protocol.ChatMessage
+		if json.Unmarshal([]byte(r), &m) == nil {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// Profile is a member's party-scoped profile (000 §6).
+type Profile struct {
+	DisplayName string `json:"displayName"`
+	Muted       bool   `json:"muted"`
+	Ready       bool   `json:"ready"`
+}
+
+// ReadProfile returns the user's profile; found is false if there is none.
+func (s *Store) ReadProfile(ctx context.Context, pid, uid string) (Profile, bool, error) {
+	raw, err := s.rdb.HGet(ctx, profilesKey(pid), uid).Result()
+	if errors.Is(err, redis.Nil) {
+		return Profile{}, false, nil
+	}
+	if err != nil {
+		return Profile{}, false, err
+	}
+	var p Profile
+	return p, true, json.Unmarshal([]byte(raw), &p)
+}
+
+// TakeToken is a shared token bucket (e.g. chat: 5 per 10s per user, 002 §5).
+func (s *Store) TakeToken(ctx context.Context, key string, capacity int, perSecond float64) (bool, error) {
+	n, err := tokenBucketScript.Run(ctx, s.rdb, []string{key}, capacity, perSecond).Int()
+	return n == 1, err
+}
+
+// TakeChatToken is 002 §5 step 2.
+func (s *Store) TakeChatToken(ctx context.Context, uid string) (bool, error) {
+	return s.TakeToken(ctx, chatLimitKey(uid), 5, 0.5)
+}
+
+// Chat outcomes besides success.
+var (
+	ErrMuted     = errors.New("muted")
+	ErrDuplicate = errors.New("duplicate clientMsgId")
+)
+
+// AppendChat runs chat.lua: mute re-check, dedup, RPUSH/LTRIM, PUBLISH (002 §5).
+func (s *Store) AppendChat(ctx context.Context, pid string, m protocol.ChatMessage, envelope []byte) error {
+	msg, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	res, err := chatScript.Run(ctx, s.rdb,
+		[]string{profilesKey(pid), dedupKey(pid, m.ClientMsgId), chatKey(pid), membersKey(pid)},
+		m.UserId, string(msg), string(envelope), Channel(pid), int64(PartyTTL.Seconds()), ChatCap).Text()
+	if err != nil {
+		return err
+	}
+	switch res {
+	case "OK":
+		return nil
+	case "NOT_MEMBER":
+		return ErrNotMember
+	case "MUTED":
+		return ErrMuted
+	case "DUPLICATE":
+		return ErrDuplicate
+	}
+	return fmt.Errorf("chat.lua returned %q", res)
+}
+
+// ChatBefore is "load more" (002 §5): up to limit messages immediately before
+// msgId in list order, oldest first; the latest if before is empty; nothing
+// if before has been trimmed away.
+func (s *Store) ChatBefore(ctx context.Context, pid, before string, limit int) ([]protocol.ChatMessage, error) {
+	all, err := s.rdb.LRange(ctx, chatKey(pid), 0, -1).Result()
+	if err != nil {
+		return nil, err
+	}
+	end := len(all)
+	if before != "" {
+		end = -1
+		for i := len(all) - 1; i >= 0; i-- {
+			var head struct {
+				MsgId string `json:"msgId"`
+			}
+			if json.Unmarshal([]byte(all[i]), &head) == nil && head.MsgId == before {
+				end = i
+				break
+			}
+		}
+		if end < 0 {
+			return []protocol.ChatMessage{}, nil
+		}
+	}
+	return decodeChat(all[max(0, end-limit):end]), nil
+}
+
+// IsMember reports whether uid holds a seat (the participant role, 000 §4a).
+func (s *Store) IsMember(ctx context.Context, pid, uid string) (bool, error) {
+	return s.rdb.HExists(ctx, membersKey(pid), uid).Result()
+}
+
+// SetMuted runs mute.lua (002 §5).
+func (s *Store) SetMuted(ctx context.Context, pid, hostId, target string, muted bool) error {
+	flag := "0"
+	if muted {
+		flag = "1"
+	}
+	res, err := muteScript.Run(ctx, s.rdb, []string{stateKey(pid), membersKey(pid), profilesKey(pid)},
+		hostId, target, flag).Text()
+	if err != nil {
+		return err
+	}
+	if res != "OK" {
+		return &Rejection{Code: protocol.ErrorCode(res)}
+	}
+	return nil
+}
+
+// Kick runs kick.lua, then ZREMs the reconnect timer as a separate command
+// (000 §6). Returns the kicked user's display name.
+func (s *Store) Kick(ctx context.Context, pid, hostId, target string) (string, error) {
+	res, err := kickScript.Run(ctx, s.rdb,
+		[]string{stateKey(pid), membersKey(pid), profilesKey(pid), kickedKey(pid)},
+		hostId, target, int64(PartyTTL.Seconds())).StringSlice()
+	if err != nil {
+		return "", err
+	}
+	if res[0] != "OK" {
+		return "", &Rejection{Code: protocol.ErrorCode(res[0])}
+	}
+	name := ""
+	if len(res) > 1 {
+		name = res[1]
+	}
+	return name, s.rdb.ZRem(ctx, seatReconnect, pid+":"+target).Err()
 }
 
 // Live is what every STATE carries: the state and the current title's

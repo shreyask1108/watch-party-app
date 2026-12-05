@@ -14,6 +14,8 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/auth"
+	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/events"
 	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/partysvc"
 	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/store"
 	protocol "github.com/shreyask1108/watch-party-app/packages/protocol/go"
@@ -23,12 +25,22 @@ import (
 type PartyService interface {
 	ValidateContent(ctx context.Context, partyId, contentId, hostUserId string) (partysvc.Validation, error)
 	Finalize(ctx context.Context, partyId string, reason protocol.EndReason, peak int64, watched []partysvc.Watched) error
+	Removed(ctx context.Context, partyId, userId string) error
+}
+
+// IdSource mints chat msgIds (Snowflake, 002 §5).
+type IdSource interface {
+	Next() string
 }
 
 type Config struct {
-	Store *store.Store
-	Party PartyService
-	Log   *slog.Logger
+	Store  *store.Store
+	Party  PartyService
+	Log    *slog.Logger
+	Ids    IdSource
+	Events events.Publisher
+	// Auth verifies the bearer token on the chat history endpoint.
+	Auth *auth.Verifier
 
 	// RebroadcastInterval is the state safety-net period (002 §4: 10s).
 	RebroadcastInterval time.Duration
@@ -38,6 +50,10 @@ type Config struct {
 	CommandsPerSecond int
 	// ClockSyncInterval is how often the Redis clock offset is resampled.
 	ClockSyncInterval time.Duration
+	// ReactionWindow batches reactions per party per node (002 §6: 400ms).
+	ReactionWindow time.Duration
+	// ReactionsPerSecond is the per-user reaction limit (002 §6: 10/s).
+	ReactionsPerSecond int
 }
 
 func (c *Config) defaults() {
@@ -56,6 +72,15 @@ func (c *Config) defaults() {
 	if c.Log == nil {
 		c.Log = slog.Default()
 	}
+	if c.ReactionWindow == 0 {
+		c.ReactionWindow = 400 * time.Millisecond
+	}
+	if c.ReactionsPerSecond == 0 {
+		c.ReactionsPerSecond = 10
+	}
+	if c.Events == nil {
+		c.Events = events.Nop{}
+	}
 }
 
 // maxMessageBytes bounds a client frame; the largest legitimate one is CHAT.
@@ -68,6 +93,7 @@ type Node struct {
 	metrics *metrics
 	clock   *clock
 	log     *slog.Logger
+	react   *reactions
 
 	// bg carries work that outlives a socket, such as finalize retries.
 	bg     context.Context
@@ -78,7 +104,7 @@ type Node struct {
 func New(cfg Config) *Node {
 	cfg.defaults()
 	bg, cancel := context.WithCancel(context.Background())
-	return &Node{
+	n := &Node{
 		cfg:     cfg,
 		store:   cfg.Store,
 		hub:     newHub(cfg.Store.Client()),
@@ -88,6 +114,8 @@ func New(cfg Config) *Node {
 		bg:      bg,
 		cancel:  cancel,
 	}
+	n.react = newReactions(cfg.ReactionWindow, func(pid string, m protocol.ReactionsMessage) { n.publish(n.bg, pid, m) })
+	return n
 }
 
 // Start runs the fan-out loop, the rebroadcast ticker, and clock sync until Close.
@@ -111,6 +139,7 @@ func (n *Node) Start() {
 // Close stops background work and the pub/sub connection. Sockets are left
 // to the HTTP server's shutdown.
 func (n *Node) Close() {
+	n.react.stop()
 	n.cancel()
 	_ = n.hub.close()
 	n.wg.Wait()
@@ -224,7 +253,7 @@ func (n *Node) ServeWS(w http.ResponseWriter, r *http.Request) {
 		Type:         protocol.TypeSnapshot,
 		State:        snap.State,
 		Participants: snap.Participants,
-		Chat:         []protocol.ChatMessage{}, // plan 006
+		Chat:         snap.Chat,
 		ServerTime:   n.clock.Now(),
 		You:          protocol.You{UserId: ticket.UserId, IsHost: ticket.UserId == snap.State.HostUserId},
 		Content:      snap.Content,
@@ -250,15 +279,31 @@ func (n *Node) encode(msg any) []byte {
 	return b
 }
 
-// publish sends msg to every socket of the party, on every node (002 §4).
-func (n *Node) publish(ctx context.Context, pid string, msg any) {
+// Target narrows a channel envelope to one user, or one device (002 §4).
+type Target struct {
+	UserId   string `json:"userId"`
+	DeviceId string `json:"deviceId,omitempty"`
+}
+
+// envelope wraps a server message for the party channel (002 §4).
+func envelope(target *Target, msg any) []byte {
 	env, err := json.Marshal(struct {
-		Message any `json:"message"`
-	}{msg})
+		Target  *Target `json:"target,omitempty"`
+		Message any     `json:"message"`
+	}{target, msg})
 	if err != nil {
 		panic(err)
 	}
-	if err := n.store.Publish(ctx, pid, env); err != nil {
+	return env
+}
+
+// publish sends msg to every socket of the party, on every node (002 §4).
+func (n *Node) publish(ctx context.Context, pid string, msg any) {
+	n.publishTo(ctx, pid, nil, msg)
+}
+
+func (n *Node) publishTo(ctx context.Context, pid string, target *Target, msg any) {
+	if err := n.store.Publish(ctx, pid, envelope(target, msg)); err != nil {
 		n.log.Warn("publish failed", "party", pid, "err", err)
 	}
 }

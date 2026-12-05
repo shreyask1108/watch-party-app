@@ -14,12 +14,16 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/golang-jwt/jwt/v5"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/redis/go-redis/v9"
 	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
 
+	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/auth"
+	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/events"
 	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/httpapi"
 	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/partysvc"
+	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/snowflake"
 	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/store"
 	protocol "github.com/shreyask1108/watch-party-app/packages/protocol/go"
 )
@@ -136,6 +140,52 @@ type fakeParty struct {
 	validate  partysvc.Validation
 	validated []string
 	finalized []finalizeCall
+	removed   []string
+}
+
+func (f *fakeParty) Removed(_ context.Context, pid, uid string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removed = append(f.removed, pid+"/"+uid)
+	return nil
+}
+
+func (f *fakeParty) removals() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.removed...)
+}
+
+// recorder captures analytics events.
+type recorder struct {
+	mu     sync.Mutex
+	events []events.Event
+}
+
+func (r *recorder) Publish(e events.Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, e)
+}
+
+func (r *recorder) all() []events.Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]events.Event(nil), r.events...)
+}
+
+const jwtSecret = "dev-only-secret-change-me-0123456789abcdef"
+
+// bearer mints a token the way the party service does (003 §1).
+func bearer(t *testing.T, uid string) string {
+	t.Helper()
+	s, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub": uid, "role": "USER", "exp": time.Now().Add(time.Hour).Unix(),
+	}).SignedString([]byte(jwtSecret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }
 
 type finalizeCall struct {
@@ -168,18 +218,34 @@ func (f *fakeParty) calls() ([]string, []finalizeCall) {
 // testNode is one in-process realtime node behind an httptest server.
 type testNode struct {
 	*Node
-	srv   *httptest.Server
-	party *fakeParty
-	once  sync.Once
+	srv    *httptest.Server
+	party  *fakeParty
+	events *recorder
+	once   sync.Once
 }
 
 func startNode(t *testing.T, tweak ...func(*Config)) *testNode {
 	t.Helper()
 	fp := &fakeParty{}
+	rec := &recorder{}
+	rdb := newRedis(t)
+	leaseCtx, cancelLease := context.WithCancel(context.Background())
+	t.Cleanup(cancelLease)
+	lease, err := snowflake.Acquire(leaseCtx, rdb, fmt.Sprintf("test-%d", nextPid.Add(1)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := auth.NewVerifier(jwtSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg := Config{
-		Store: store.New(newRedis(t)),
-		Party: fp,
-		Log:   slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+		Store:  store.New(rdb),
+		Party:  fp,
+		Ids:    snowflake.NewGenerator(lease.Worker),
+		Events: rec,
+		Auth:   verifier,
+		Log:    slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
 		// Long by default; tests drive rebroadcast directly.
 		RebroadcastInterval: time.Hour,
 	}
@@ -188,7 +254,7 @@ func startNode(t *testing.T, tweak ...func(*Config)) *testNode {
 	}
 	n := New(cfg)
 	n.Start()
-	tn := &testNode{Node: n, srv: httptest.NewServer(httpapi.NewMux(n)), party: fp}
+	tn := &testNode{Node: n, srv: httptest.NewServer(httpapi.NewMux(n)), party: fp, events: rec}
 	t.Cleanup(tn.stop)
 	return tn
 }

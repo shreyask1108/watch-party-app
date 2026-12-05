@@ -29,6 +29,8 @@ type conn struct {
 	ticket  store.Ticket
 	node    *Node
 	limiter *rate.Limiter
+	// reacts is the per-user reaction limit; a user has one socket (002 §6).
+	reacts *rate.Limiter
 
 	send chan []byte
 	done chan struct{}
@@ -46,6 +48,7 @@ func newConn(n *Node, ws *websocket.Conn, t store.Ticket) *conn {
 		ticket:  t,
 		node:    n,
 		limiter: rate.NewLimiter(rate.Limit(n.cfg.CommandsPerSecond), n.cfg.CommandsPerSecond),
+		reacts:  rate.NewLimiter(rate.Limit(n.cfg.ReactionsPerSecond), n.cfg.ReactionsPerSecond),
 		send:    make(chan []byte, n.cfg.SendQueue),
 		done:    make(chan struct{}),
 	}
@@ -94,6 +97,17 @@ func (c *conn) overflow() {
 	c.close(closeSlowConsumer, "send queue overflow")
 }
 
+// finalMessage marks the last frame for a socket: after writing it, close.
+var finalMessage = []byte{}
+
+// enqueueFinal sends msg, then closes the socket once it is written. Used for
+// FORCE_DISCONNECT: the server ends the session itself rather than trusting
+// the client to leave (002 §5, §10).
+func (c *conn) enqueueFinal(msg []byte) {
+	c.enqueue(msg)
+	c.enqueue(finalMessage)
+}
+
 // writeLoop is the only writer to the socket.
 func (c *conn) writeLoop() {
 	for {
@@ -101,6 +115,10 @@ func (c *conn) writeLoop() {
 		case <-c.done:
 			return
 		case msg := <-c.send:
+			if len(msg) == 0 {
+				c.close(websocket.StatusNormalClosure, "disconnected by server")
+				return
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 			err := c.ws.Write(ctx, websocket.MessageText, msg)
 			cancel()

@@ -12,6 +12,9 @@ type fakeNode struct{ ready error }
 
 func (f fakeNode) ServeWS(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }
 func (f fakeNode) Ready(context.Context) error                    { return f.ready }
+func (f fakeNode) ServeChatHistory(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusAccepted)
+}
 func (f fakeNode) MetricsHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("m")) })
 }
@@ -44,6 +47,9 @@ func TestMetricsAndWsAreRouted(t *testing.T) {
 	}
 	if code := get(t, fakeNode{}, "/ws"); code != http.StatusTeapot {
 		t.Fatalf("GET /ws = %d, want the node's handler", code)
+	}
+	if code := get(t, fakeNode{}, "/v1/parties/42/chat"); code != http.StatusAccepted {
+		t.Fatalf("GET chat history = %d, want the node's handler", code)
 	}
 }
 

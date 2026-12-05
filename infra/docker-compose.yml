@@ -73,9 +73,11 @@ services:
       PORT: "8081"
       REDIS_URL: redis://redis:6379
       PARTY_INTERNAL_URL: http://party:8080
+      KAFKA_BROKERS: redpanda:9092
     ports: ["8081:8081"]
     depends_on:
       redis: { condition: service_healthy }
+      redpanda: { condition: service_healthy }
 
   analytics:
     build: ../apps/analytics

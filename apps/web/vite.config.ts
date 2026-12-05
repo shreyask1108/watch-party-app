@@ -6,7 +6,14 @@ export default defineConfig({
   plugins: [react()],
   // The party API is same-origin under /v1 (nginx does the same in the image),
   // so the browser never makes a cross-origin call. Internal routes aren't proxied.
-  server: { port: 5173, proxy: { '/v1': 'http://localhost:8080' } },
+  // Chat history lives on realtime (002 §5); listed first so it wins.
+  server: {
+    port: 5173,
+    proxy: {
+      '^/v1/parties/[0-9]+/chat$': 'http://localhost:8081',
+      '/v1': 'http://localhost:8080',
+    },
+  },
   test: {
     environment: 'jsdom',
     coverage: {
