@@ -190,8 +190,12 @@ slot — required for multi-key Lua scripts and for a single ordering point.
 | `ratelimit:chat:{uid}` | token bucket | Chat rate limit | 10s |
 | `chat:dedup:{pid}:{client_msg_id}` | string | Duplicate send guard | 5m |
 
-Hash-tag note: the four sorted-set timer keys are global and live on
-their own slot; sweepers read them, then act on per-party keys individually.
+Hash-tag note: in party-scoped keys and the channel, `{pid}` is a literal
+hash tag — the party with id 1234 uses `party:{1234}:state` and channel
+`party:{1234}`. In every other key, `{…}` is a placeholder:
+`invite:5v6wgJRKqZFA1IXIQMMTER`, `wsticket:…`, `idem:…`. The four sorted-set
+timer keys are global and live on their own slot; sweepers read them, then
+act on per-party keys individually.
 
 ## 7. Postgres schema (summary)
 

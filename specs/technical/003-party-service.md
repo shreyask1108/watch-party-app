@@ -340,7 +340,7 @@ contract: clients switch on `code`, never on HTTP status or message text.
 | `NOT_PARTICIPANT` | 403 | Feedback: caller never joined the party |
 | `REGION_RESTRICTED` | 422 create, 403 join | Title not available in the caller's region. Also a validate `reason` |
 | `AGE_RESTRICTED` | 422 create, 403 join | Caller below the title's `minAge`. Also a validate `reason` |
-| `NOT_FOUND` | 404 | Preview: unknown or revoked token (generic message). Unknown party on rotate, feedback, finalize |
+| `NOT_FOUND` | 404 | Preview: unknown or revoked token (generic message). Unknown party on rotate, feedback, validate, finalize |
 | `ACCOUNT_NOT_FOUND` | 404 | Mock login: no account for that email |
 | `ACCOUNT_EXISTS` | 409 | Mock register: email already registered |
 | `IDEMPOTENCY_IN_PROGRESS` | 409 | Create: same key is still being processed |
