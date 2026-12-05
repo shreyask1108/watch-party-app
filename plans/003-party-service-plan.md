@@ -1,6 +1,6 @@
 # Plan 003 — Party Service
 
-**Status:** In progress
+**Status:** Done
 **Implements:** `specs/technical/003-party-service.md` §1–§11
 **Branch:** `feat/003-party-service`
 **Depends on:** 001
