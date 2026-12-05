@@ -27,14 +27,16 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["userId", "email", "displayName", "isSubscriber", "role", "inHoldout"],
+        "required": ["userId", "email", "displayName", "isSubscriber", "role", "inHoldout", "region", "age"],
         "properties": {
           "userId": { "type": "string", "pattern": "^u_[a-z0-9_]+$" },
           "email": { "type": "string", "pattern": "^[^@]+@example\\.test$" },
           "displayName": { "type": "string", "minLength": 1 },
           "isSubscriber": { "type": "boolean" },
           "role": { "enum": ["USER", "ADMIN"] },
-          "inHoldout": { "type": "boolean" }
+          "inHoldout": { "type": "boolean" },
+          "region": { "type": "string", "pattern": "^[A-Z]{2}$" },
+          "age": { "type": "integer", "minimum": 0 }
         }
       }
     }
