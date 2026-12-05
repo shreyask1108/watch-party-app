@@ -15,7 +15,17 @@ Thumbs.db
 # Logs
 *.log
 
-# Dependencies (uncomment/add once a stack is chosen)
-# node_modules/
-# venv/
-# __pycache__/
+# Node
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Java / Gradle
+apps/party/.gradle/
+apps/party/build/
+apps/party/bin/
+*.class
+
+# Go
+apps/*/bin/
