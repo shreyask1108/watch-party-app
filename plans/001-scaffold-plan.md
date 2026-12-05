@@ -1,6 +1,6 @@
 # Plan 001 — Scaffold
 
-**Status:** In progress
+**Status:** Done
 **Implements:** `specs/technical/000-architecture.md` §13, §14
 **Branch:** `feat/001-scaffold`
 **Depends on:** —
