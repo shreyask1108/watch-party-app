@@ -1,6 +1,6 @@
 # Plan 006 — Chat and Reactions
 
-**Status:** In progress
+**Status:** Done
 **Implements:** `specs/technical/002-realtime-service.md` §5, §6; product FR-6
 **Branch:** `feat/006-chat-reactions`
 **Depends on:** 004, 005
