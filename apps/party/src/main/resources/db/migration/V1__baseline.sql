@@ -1,0 +1,2 @@
+-- Baseline. Intentionally empty: the schema (specs/technical/003-party-service.md §8)
+-- is added by plan 003.

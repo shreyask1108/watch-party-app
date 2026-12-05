@@ -1,0 +1,12 @@
+server:
+  port: ${PORT:8080}
+
+spring:
+  application:
+    name: party
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/watchparty}
+    username: ${DATABASE_USER:watchparty}
+    password: ${DATABASE_PASSWORD:watchparty}
+  flyway:
+    locations: classpath:db/migration
