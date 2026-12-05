@@ -66,7 +66,7 @@ Run from the repo root unless a directory is given. CI runs all of these
 | Scope | Lint / typecheck | Test | Build |
 |---|---|---|---|
 | All TS workspaces | `npm run lint`, `npm run typecheck` | `npm test` | `npm run build` |
-| `apps/web` | `npm run lint -w @watch-party/web` | `npm test -w @watch-party/web` | `npm run build -w @watch-party/web` |
+| `apps/web` | `npm run lint -w @watch-party/web` | `npm test -w @watch-party/web`; coverage gate: `npm run test:coverage -w @watch-party/web` | `npm run build -w @watch-party/web` |
 | `packages/protocol` (TS) | `npm run lint -w @watch-party/protocol` | `npm test -w @watch-party/protocol` | — |
 | `packages/protocol/go` | `gofmt -l . && go vet ./...` | `go test -count=1 ./...` | — |
 | `apps/realtime`, `apps/analytics` | `gofmt -l . && go vet ./...` | `go test -count=1 ./...` | `go build ./...` |

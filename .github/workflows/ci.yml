@@ -25,6 +25,8 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+      - name: Sync engine coverage ≥90% (plan 002)
+        run: npm run test:coverage -w @watch-party/web
       - run: npm run build
 
   go:

@@ -6,6 +6,7 @@ COPY apps/web/package.json apps/web/
 COPY packages/protocol/package.json packages/protocol/
 COPY adapters/mock/package.json adapters/mock/
 RUN npm ci --workspace @watch-party/web --include-workspace-root=false
+COPY packages/protocol/src packages/protocol/src
 COPY apps/web apps/web
 RUN npm run build -w @watch-party/web
 
