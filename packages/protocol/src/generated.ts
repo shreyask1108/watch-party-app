@@ -184,14 +184,13 @@ export interface You {
   isHost: boolean;
 }
 /**
- * 002 §1.3
+ * 002 §1.3. Metadata only: each viewer fetches its own playback URL (003 §9d).
  */
 export interface Content {
   id: string;
   title: string;
   durationMs: number;
   posterUrl: string;
-  playbackUrl: string;
 }
 export interface PongMessage {
   type: 'PONG';

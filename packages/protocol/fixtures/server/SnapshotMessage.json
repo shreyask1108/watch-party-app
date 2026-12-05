@@ -28,6 +28,6 @@
     ],
     "serverTime": 1733380002000,
     "you": { "userId": "u_kabir", "isHost": false },
-    "content": { "id": "bbb", "title": "Big Buck Bunny", "durationMs": 634566, "posterUrl": "https://example.test/bbb.jpg", "playbackUrl": "https://example.test/bbb.m3u8" }
+    "content": { "id": "bbb", "title": "Big Buck Bunny", "durationMs": 634566, "posterUrl": "https://example.test/bbb.jpg" }
   }
 ]
