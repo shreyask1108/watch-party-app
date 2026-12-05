@@ -1,0 +1,29 @@
+{
+  "name": "@watch-party/protocol",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./schema/protocol.schema.json"
+  },
+  "scripts": {
+    "generate": "node scripts/generate-ts.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.10.0",
+    "ajv": "^8.20.0",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "json-schema-to-typescript": "^16.0.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,10 @@
+[
+  {
+    "type": "STATE",
+    "state": {
+      "status": "PAUSED", "contentId": "bbb", "durationMs": 634566, "positionMs": 0,
+      "anchorAt": 1733380000000, "seq": 3, "hostUserId": "u_asha", "capacity": 2,
+      "hostAbsentSince": null, "graceDeadline": null, "positionAtHostDisconnect": null
+    }
+  }
+]

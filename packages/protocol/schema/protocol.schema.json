@@ -1,0 +1,416 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://watch-party.local/protocol.schema.json",
+  "title": "Protocol",
+  "description": "WebSocket message protocol. Source of truth: specs/technical/002-realtime-service.md §1. Every $defs name is the type name in TypeScript (src/generated.ts) and Go (go/protocol.go).",
+  "oneOf": [
+    { "$ref": "#/$defs/ClientMessage" },
+    { "$ref": "#/$defs/ServerMessage" }
+  ],
+  "$defs": {
+    "PartyStatus": {
+      "description": "000-architecture.md §5.3",
+      "type": "string",
+      "enum": ["LOBBY", "READY", "PLAYING", "PAUSED", "CONTENT_ENDED", "ENDED"]
+    },
+    "HeartbeatState": {
+      "type": "string",
+      "enum": ["PLAYING", "PAUSED", "BUFFERING"]
+    },
+    "ClientStatus": {
+      "type": "string",
+      "enum": ["LOADING", "READY", "BUFFERING", "PLAYING"]
+    },
+    "CommandAction": {
+      "type": "string",
+      "enum": ["PLAY", "PAUSE", "SEEK"]
+    },
+    "Presence": {
+      "type": "string",
+      "enum": ["CONNECTED", "RECONNECTING", "BUFFERING"]
+    },
+    "PresenceEvent": {
+      "type": "string",
+      "enum": ["JOINED", "UPDATED", "LEFT"]
+    },
+    "ReactionId": {
+      "description": "Reactions travel as string IDs, never emoji characters (002 §1.3).",
+      "type": "string",
+      "enum": ["heart", "laugh", "wow", "sad", "angry", "fire", "clap", "party"]
+    },
+    "EndReason": {
+      "description": "002 §9",
+      "type": "string",
+      "enum": ["HOST_ENDED", "HOST_TIMEOUT", "IDLE", "ABANDONED"]
+    },
+    "ForceDisconnectReason": {
+      "type": "string",
+      "enum": ["HANDOFF", "KICKED", "LEFT"]
+    },
+    "ErrorCode": {
+      "description": "002 §1.4",
+      "type": "string",
+      "enum": [
+        "NOT_HOST",
+        "RATE_LIMITED",
+        "MUTED",
+        "INVALID_STATE",
+        "INVALID_COMMAND",
+        "MESSAGE_TOO_LONG",
+        "PARTY_ENDED",
+        "UNAVAILABLE"
+      ]
+    },
+
+    "PartyState": {
+      "description": "000-architecture.md §5.1 plus durationMs. Empty Redis fields travel as null.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "contentId",
+        "durationMs",
+        "positionMs",
+        "anchorAt",
+        "seq",
+        "hostUserId",
+        "capacity",
+        "hostAbsentSince",
+        "graceDeadline",
+        "positionAtHostDisconnect"
+      ],
+      "properties": {
+        "status": { "$ref": "#/$defs/PartyStatus" },
+        "contentId": { "type": ["string", "null"] },
+        "durationMs": { "type": "integer", "minimum": 0 },
+        "positionMs": { "type": "integer", "minimum": 0 },
+        "anchorAt": { "type": "integer", "description": "Server epoch ms at which positionMs was true" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "hostUserId": { "type": "string" },
+        "capacity": { "type": "integer", "minimum": 2, "maximum": 100 },
+        "hostAbsentSince": { "type": ["integer", "null"] },
+        "graceDeadline": { "type": ["integer", "null"] },
+        "positionAtHostDisconnect": { "type": ["integer", "null"] }
+      }
+    },
+    "Participant": {
+      "description": "002 §1.3. No email, subscription status, or device information.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["userId", "displayName", "isHost", "muted", "presence", "ready"],
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "isHost": { "type": "boolean" },
+        "muted": { "type": "boolean" },
+        "presence": { "$ref": "#/$defs/Presence" },
+        "ready": { "type": "boolean" }
+      }
+    },
+    "Content": {
+      "description": "002 §1.3",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "durationMs", "posterUrl", "playbackUrl"],
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "durationMs": { "type": "integer", "minimum": 0 },
+        "posterUrl": { "type": "string" },
+        "playbackUrl": { "type": "string" }
+      }
+    },
+    "ChatMessage": {
+      "description": "One chat message, as carried in SNAPSHOT.chat and the server CHAT message.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["msgId", "clientMsgId", "userId", "displayName", "text", "serverTs"],
+      "properties": {
+        "msgId": { "type": "string" },
+        "clientMsgId": { "type": "string" },
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "text": { "type": "string" },
+        "serverTs": { "type": "integer" }
+      }
+    },
+    "You": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["userId", "isHost"],
+      "properties": {
+        "userId": { "type": "string" },
+        "isHost": { "type": "boolean" }
+      }
+    },
+
+    "ClientMessage": {
+      "description": "Client → server (002 §1.1)",
+      "oneOf": [
+        { "$ref": "#/$defs/PingMessage" },
+        { "$ref": "#/$defs/HeartbeatMessage" },
+        { "$ref": "#/$defs/StatusMessage" },
+        { "$ref": "#/$defs/CmdMessage" },
+        { "$ref": "#/$defs/SelectContentMessage" },
+        { "$ref": "#/$defs/EndPartyMessage" },
+        { "$ref": "#/$defs/MuteMessage" },
+        { "$ref": "#/$defs/KickMessage" },
+        { "$ref": "#/$defs/ChatSendMessage" },
+        { "$ref": "#/$defs/ReactionMessage" },
+        { "$ref": "#/$defs/LeaveMessage" }
+      ]
+    },
+    "PingMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "t1"],
+      "properties": {
+        "type": { "const": "PING" },
+        "t1": { "type": "integer", "description": "Client local epoch ms at send" }
+      }
+    },
+    "HeartbeatMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "positionMs", "state", "bufferAheadMs"],
+      "properties": {
+        "type": { "const": "HEARTBEAT" },
+        "positionMs": { "type": "integer", "minimum": 0 },
+        "state": { "$ref": "#/$defs/HeartbeatState" },
+        "bufferAheadMs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "StatusMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "state"],
+      "properties": {
+        "type": { "const": "STATUS" },
+        "state": { "$ref": "#/$defs/ClientStatus" }
+      }
+    },
+    "CmdMessage": {
+      "description": "Host only. positionMs is required by SEEK; the server validates that, not the schema.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "action", "clientSeq"],
+      "properties": {
+        "type": { "const": "CMD" },
+        "action": { "$ref": "#/$defs/CommandAction" },
+        "positionMs": { "type": "integer", "minimum": 0 },
+        "clientSeq": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "SelectContentMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "contentId"],
+      "properties": {
+        "type": { "const": "SELECT_CONTENT" },
+        "contentId": { "type": "string" }
+      }
+    },
+    "EndPartyMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "END_PARTY" }
+      }
+    },
+    "MuteMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "userId"],
+      "properties": {
+        "type": { "const": "MUTE" },
+        "userId": { "type": "string" }
+      }
+    },
+    "KickMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "userId"],
+      "properties": {
+        "type": { "const": "KICK" },
+        "userId": { "type": "string" }
+      }
+    },
+    "ChatSendMessage": {
+      "description": "Client CHAT. Length (≤200 code points after trim) is enforced by the server, not the schema.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "clientMsgId", "text"],
+      "properties": {
+        "type": { "const": "CHAT" },
+        "clientMsgId": { "type": "string" },
+        "text": { "type": "string" }
+      }
+    },
+    "ReactionMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reaction"],
+      "properties": {
+        "type": { "const": "REACTION" },
+        "reaction": { "$ref": "#/$defs/ReactionId" }
+      }
+    },
+    "LeaveMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "LEAVE" }
+      }
+    },
+
+    "ServerMessage": {
+      "description": "Server → client (002 §1.2)",
+      "oneOf": [
+        { "$ref": "#/$defs/SnapshotMessage" },
+        { "$ref": "#/$defs/PongMessage" },
+        { "$ref": "#/$defs/StateMessage" },
+        { "$ref": "#/$defs/ChatBroadcastMessage" },
+        { "$ref": "#/$defs/ReactionsMessage" },
+        { "$ref": "#/$defs/PresenceMessage" },
+        { "$ref": "#/$defs/HostAbsentMessage" },
+        { "$ref": "#/$defs/HostReturnedMessage" },
+        { "$ref": "#/$defs/PartyEndedMessage" },
+        { "$ref": "#/$defs/ForceDisconnectMessage" },
+        { "$ref": "#/$defs/ReconnectHintMessage" },
+        { "$ref": "#/$defs/ErrorMessage" }
+      ]
+    },
+    "SnapshotMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "state", "participants", "chat", "serverTime", "you", "content"],
+      "properties": {
+        "type": { "const": "SNAPSHOT" },
+        "state": { "$ref": "#/$defs/PartyState" },
+        "participants": { "type": "array", "items": { "$ref": "#/$defs/Participant" } },
+        "chat": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/ChatMessage" } },
+        "serverTime": { "type": "integer" },
+        "you": { "$ref": "#/$defs/You" },
+        "content": { "oneOf": [{ "$ref": "#/$defs/Content" }, { "type": "null" }] }
+      }
+    },
+    "PongMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "t1", "serverTime"],
+      "properties": {
+        "type": { "const": "PONG" },
+        "t1": { "type": "integer" },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "StateMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "state"],
+      "properties": {
+        "type": { "const": "STATE" },
+        "state": { "$ref": "#/$defs/PartyState" }
+      }
+    },
+    "ChatBroadcastMessage": {
+      "description": "Server CHAT: the fields of ChatMessage plus type.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "msgId", "clientMsgId", "userId", "displayName", "text", "serverTs"],
+      "properties": {
+        "type": { "const": "CHAT" },
+        "msgId": { "type": "string" },
+        "clientMsgId": { "type": "string" },
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "text": { "type": "string" },
+        "serverTs": { "type": "integer" }
+      }
+    },
+    "ReactionsMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "counts", "windowMs"],
+      "properties": {
+        "type": { "const": "REACTIONS" },
+        "counts": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/ReactionId" },
+          "additionalProperties": { "type": "integer", "minimum": 1 },
+          "tsType": "Partial<Record<ReactionId, number>>"
+        },
+        "windowMs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "PresenceMessage": {
+      "description": "Always carries the whole Participant, never a delta.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "event", "participant"],
+      "properties": {
+        "type": { "const": "PRESENCE" },
+        "event": { "$ref": "#/$defs/PresenceEvent" },
+        "participant": { "$ref": "#/$defs/Participant" }
+      }
+    },
+    "HostAbsentMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "graceDeadline", "positionAtHostDisconnect"],
+      "properties": {
+        "type": { "const": "HOST_ABSENT" },
+        "graceDeadline": { "type": "integer" },
+        "positionAtHostDisconnect": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "HostReturnedMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "HOST_RETURNED" }
+      }
+    },
+    "PartyEndedMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reason"],
+      "properties": {
+        "type": { "const": "PARTY_ENDED" },
+        "reason": { "$ref": "#/$defs/EndReason" }
+      }
+    },
+    "ForceDisconnectMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reason"],
+      "properties": {
+        "type": { "const": "FORCE_DISCONNECT" },
+        "reason": { "$ref": "#/$defs/ForceDisconnectReason" }
+      }
+    },
+    "ReconnectHintMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "afterMs"],
+      "properties": {
+        "type": { "const": "RECONNECT_HINT" },
+        "afterMs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ErrorMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "code", "message"],
+      "properties": {
+        "type": { "const": "ERROR" },
+        "code": { "$ref": "#/$defs/ErrorCode" },
+        "message": { "type": "string" },
+        "ref": { "type": "string", "description": "Correlates to the rejected message, e.g. clientSeq or clientMsgId" }
+      }
+    }
+  }
+}
