@@ -34,9 +34,10 @@ describe('catalog.json', () => {
   });
 
   it('projects onto the protocol Content type (002 §1.3)', () => {
-    for (const { id, title, durationMs, posterUrl, playbackUrl } of catalog) {
+    // Content is metadata only; playbackUrl is served per viewer (003 §9d).
+    for (const { id, title, durationMs, posterUrl } of catalog) {
       const { ok, errors } = validate(`${protocolSchema.$id}#/$defs/Content`, {
-        id, title, durationMs, posterUrl, playbackUrl,
+        id, title, durationMs, posterUrl,
       });
       expect(ok, `${id}: ${errors}`).toBe(true);
     }
