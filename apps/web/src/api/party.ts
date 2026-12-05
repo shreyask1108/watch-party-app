@@ -81,9 +81,18 @@ export interface JoinRequest {
   forceHandoff: boolean;
 }
 
+export interface ReconnectRequest {
+  deviceId: string;
+  deviceLabel: string | null;
+  forceHandoff: boolean;
+}
+
+/** Join and reconnect: a ticket, plus the room header's title and current invite link. */
 export interface Joined {
   wsUrl: string;
   ticket: string;
+  title: string | null;
+  inviteUrl: string;
 }
 
 export interface Playback {
@@ -142,6 +151,15 @@ export class PartyApi {
 
   join(partyId: string, req: JoinRequest): Promise<Joined> {
     return request(this.fetchFn, `/v1/parties/${partyId}/join`, {
+      method: 'POST',
+      token: this.token(),
+      body: req,
+    });
+  }
+
+  /** A fresh ticket for a current member; no invite (003 §5.3). */
+  reconnect(partyId: string, req: ReconnectRequest): Promise<Joined> {
+    return request(this.fetchFn, `/v1/parties/${partyId}/reconnect`, {
       method: 'POST',
       token: this.token(),
       body: req,

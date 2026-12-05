@@ -6,7 +6,6 @@ import { useApi } from '../app/api';
 import { PrimaryButton } from '../components/Buttons';
 import { CatalogPicker } from '../components/CatalogPicker';
 import { ErrorBanner } from '../components/ErrorBanner';
-import { rememberInviteToken } from '../party/inviteTokens';
 import { useAuth } from '../store/auth';
 import { AppHeader } from './Header';
 import { UpsellScreen } from './UpsellScreen';
@@ -37,8 +36,8 @@ export function CreateScreen() {
     setError(null);
     try {
       const created = await api.createParty(req, idempotencyKey);
-      rememberInviteToken(created.partyId, inviteTokenOf(created.inviteUrl));
-      navigate(`/party/${created.partyId}`, { replace: true });
+      // The host joins like anyone else: a first join through the invite.
+      navigate(`/wp/${inviteTokenOf(created.inviteUrl)}?join=1`, { replace: true });
     } catch (e) {
       if (e instanceof ApiError && e.code === 'SUBSCRIPTION_REQUIRED') setUpsell(true);
       else setError(e instanceof ApiError ? e.message : 'Something went wrong. Please try again.');

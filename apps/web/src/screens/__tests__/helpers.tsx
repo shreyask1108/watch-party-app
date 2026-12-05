@@ -35,6 +35,7 @@ export function fakeApi(over: Partial<Api> = {}): Api {
     myParties: vi.fn(() => Promise.resolve(emptyParties)),
     invitePreview: unexpected('invitePreview'),
     join: unexpected('join'),
+    reconnect: unexpected('reconnect'),
     leave: vi.fn(() => Promise.resolve()),
     playback: unexpected('playback'),
     ...over,

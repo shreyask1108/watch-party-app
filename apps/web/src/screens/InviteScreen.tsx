@@ -9,10 +9,13 @@ import { ErrorBanner } from '../components/ErrorBanner';
 import { StatusPill } from '../components/StatusPill';
 import { deviceId, deviceLabel } from '../party/device';
 import { joinErrorCopy } from '../party/errors';
-import { handOffTicket, rememberInviteToken } from '../party/inviteTokens';
+import { handOffTicket } from '../party/handoff';
 import { useAuth } from '../store/auth';
 
-/** Unauthenticated preview, then join (005 §6). */
+/**
+ * Unauthenticated preview, then the first join (005 §6). This is the only
+ * place the invite token is used; the room reconnects by party id (§8a).
+ */
 export function InviteScreen() {
   const { token = '' } = useParams();
   const [params] = useSearchParams();
@@ -41,7 +44,6 @@ export function InviteScreen() {
           deviceLabel: deviceLabel(),
           forceHandoff,
         });
-        rememberInviteToken(preview.partyId, token);
         handOffTicket(preview.partyId, joined);
         navigate(`/party/${preview.partyId}`, { replace: true });
       } catch (e) {

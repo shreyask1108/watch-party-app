@@ -1,6 +1,6 @@
 import type { ClientMessage, Participant, ServerMessage } from '@watch-party/protocol';
 import { ApiError } from '../api/http';
-import type { Joined, JoinRequest } from '../api/party';
+import type { Joined, ReconnectRequest } from '../api/party';
 import { WsClient, type ConnectionStatus, type SocketLike } from '../realtime/WsClient';
 import type { RoomState } from '../store/room';
 import type { Clock, Scheduler } from '../sync/clock';
@@ -16,27 +16,28 @@ const MAX_PENDING_PINGS = 20;
 
 export interface PartySessionDeps {
   api: {
-    join(partyId: string, req: JoinRequest): Promise<Joined>;
+    reconnect(partyId: string, req: ReconnectRequest): Promise<Joined>;
     playback(contentId: string): Promise<{ playbackUrl: string }>;
   };
   partyId: string;
-  inviteToken: string;
   deviceId: string;
   deviceLabel: string;
-  /** A ticket the invite page already got; used for the first connection only. */
+  /** The invite page's join; used for the first connection only. */
   initialTicket: Joined | null;
   player: PlayerPort;
   clock: Clock & Scheduler;
   createSocket(url: string): SocketLike;
   random(): number;
   store: { get(): RoomState; set(partial: Partial<RoomState>): void };
-  /** Called after each successful join (e.g. to remember the invite token). */
-  onJoined?(): void;
 }
 
 /**
- * One party room: join → WebSocket → clock sync → sync engine → player.
+ * One party room: ticket → WebSocket → clock sync → sync engine → player.
  * Framework-free; React renders the store it writes to.
+ *
+ * The invite is used once, by the invite page's join. Every connection here
+ * after that first ticket reconnects by party id, checked against current
+ * membership (003 §5.3, 005 §8a), so a rotated link never locks anyone out.
  *
  * The engine and clock sync are created on the first SNAPSHOT, because the
  * rendition cap depends on `you.isHost` (001 §3), and live for the whole
@@ -57,7 +58,7 @@ export class PartySession {
   constructor(private readonly d: PartySessionDeps) {
     this.ticket = d.initialTicket;
     this.ws = new WsClient({
-      join: () => this.join(),
+      join: () => this.ticketFor(),
       createSocket: d.createSocket,
       scheduler: d.clock,
       random: d.random,
@@ -68,7 +69,7 @@ export class PartySession {
   }
 
   start(): void {
-    this.d.store.set({ phase: 'joining', partyId: this.d.partyId, inviteToken: this.d.inviteToken });
+    this.d.store.set({ phase: 'joining', partyId: this.d.partyId });
     this.ws.start();
   }
 
@@ -129,20 +130,20 @@ export class PartySession {
     this.d.store.set({ notice: null });
   }
 
-  // ---- Join ----------------------------------------------------------------
+  // ---- Tickets -------------------------------------------------------------
 
-  private async join(): Promise<Joined> {
+  private async ticketFor(): Promise<Joined> {
     const handed = this.ticket;
     this.ticket = null;
-    if (handed) return handed;
-    const joined = await this.d.api.join(this.d.partyId, {
-      inviteToken: this.d.inviteToken,
-      deviceId: this.d.deviceId,
-      deviceLabel: this.d.deviceLabel,
-      forceHandoff: this.forceHandoff,
-    });
+    const joined =
+      handed ??
+      (await this.d.api.reconnect(this.d.partyId, {
+        deviceId: this.d.deviceId,
+        deviceLabel: this.d.deviceLabel,
+        forceHandoff: this.forceHandoff,
+      }));
     this.forceHandoff = false;
-    this.d.onJoined?.();
+    this.d.store.set({ partyTitle: joined.title, inviteUrl: joined.inviteUrl });
     return joined;
   }
 
@@ -153,7 +154,7 @@ export class PartySession {
       return;
     }
     if (e instanceof ApiError && e.code === 'PARTY_ENDED') {
-      // A 4403 re-join that finds the party gone (005 §9).
+      // A reconnect (e.g. after 4403) that finds the party gone (005 §9).
       this.d.store.set({ phase: 'ended', failure: joinErrorCopy(e), endReason: null });
       this.stop();
       return;

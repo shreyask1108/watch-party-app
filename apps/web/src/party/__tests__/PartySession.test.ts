@@ -1,7 +1,7 @@
 import type { Content, Participant, PartyState, ServerMessage } from '@watch-party/protocol';
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../api/http';
-import type { JoinRequest } from '../../api/party';
+import type { Joined, ReconnectRequest } from '../../api/party';
 import type { SocketLike } from '../../realtime/WsClient';
 import { initialRoom, type RoomState } from '../../store/room';
 import { FakeClock, flushMicrotasks } from '../../sync/clock';
@@ -39,28 +39,29 @@ const person = (userId: string, over: Partial<Participant> = {}): Participant =>
 
 const bbb: Content = { id: 'bbb', title: 'Big Buck Bunny', durationMs: 600_000, posterUrl: 'https://p/bbb.jpg' };
 
-type JoinImpl = (req: JoinRequest) => Promise<{ wsUrl: string; ticket: string }>;
+type JoinImpl = (req: ReconnectRequest) => Promise<Joined>;
+
+const joined = (ticket: string): Joined => ({ wsUrl: 'ws://rt/ws', ticket, title: 'Friday night', inviteUrl: 'http://web/wp/CURRENT' });
 
 function setup(opts: { join?: JoinImpl; initialTicket?: boolean } = {}) {
   const clock = new FakeClock();
   const player = new FakePlayer(clock);
   const sockets: FakeSocket[] = [];
-  const joins: JoinRequest[] = [];
+  const joins: ReconnectRequest[] = [];
   let room: RoomState = { ...initialRoom };
   const session = new PartySession({
     api: {
-      join: async (_pid, req) => {
+      reconnect: async (_pid, req) => {
         joins.push(req);
         if (opts.join) return opts.join(req);
-        return { wsUrl: 'ws://rt/ws', ticket: `t${joins.length}` };
+        return joined(`t${joins.length}`);
       },
       playback: async (id) => ({ playbackUrl: `https://cdn/${id}.m3u8` }),
     },
     partyId: '42',
-    inviteToken: 'inv',
     deviceId: 'dev1',
     deviceLabel: 'Chrome on Mac',
-    initialTicket: opts.initialTicket ? { wsUrl: 'ws://rt/ws', ticket: 'handed' } : null,
+    initialTicket: opts.initialTicket ? { ...joined('handed'), inviteUrl: 'http://web/wp/FIRST' } : null,
     player,
     clock,
     createSocket: (url) => {
@@ -92,15 +93,19 @@ const snapshot = (isHost: boolean, over: Partial<PartyState> = {}, content: Cont
 });
 
 describe('PartySession', () => {
-  it('first connection uses the invite page\'s ticket; later ones re-join', async () => {
+  it('first connection uses the invite page\'s ticket; later ones reconnect by party id, no invite', async () => {
     const h = setup({ initialTicket: true });
     const s = await h.open();
     expect(s.url).toBe('ws://rt/ws?ticket=handed');
     expect(h.joins).toHaveLength(0);
+    expect(h.room().inviteUrl).toBe('http://web/wp/FIRST');
     s.onclose?.({ code: 1006 });
     await h.clock.advance(1000);
-    expect(h.joins).toEqual([{ inviteToken: 'inv', deviceId: 'dev1', deviceLabel: 'Chrome on Mac', forceHandoff: false }]);
+    expect(h.joins).toEqual([{ deviceId: 'dev1', deviceLabel: 'Chrome on Mac', forceHandoff: false }]);
     expect(h.sockets[1]?.url).toBe('ws://rt/ws?ticket=t1');
+    // Header data follows the latest response: the link may have been rotated.
+    expect(h.room().partyTitle).toBe('Friday night');
+    expect(h.room().inviteUrl).toBe('http://web/wp/CURRENT');
   });
 
   it('SNAPSHOT makes the room live and caps a participant at 720p', async () => {
@@ -196,7 +201,7 @@ describe('PartySession', () => {
     const h = setup({
       join: async () => {
         if (conflict) throw new ApiError(409, 'DEVICE_CONFLICT', 'Elsewhere', { deviceLabel: 'Safari on iOS' });
-        return { wsUrl: 'ws://rt/ws', ticket: 'ok' };
+        return joined('ok');
       },
     });
     h.session.start();
@@ -210,17 +215,18 @@ describe('PartySession', () => {
     expect(h.sockets).toHaveLength(1);
   });
 
-  it('a re-join that finds the party gone ends it; a full party fails with copy', async () => {
+  it('a reconnect that finds the party gone ends it; one that finds no seat says to use the invite', async () => {
     const gone = setup({ join: async () => Promise.reject(new ApiError(410, 'PARTY_ENDED', 'Ended.')) });
     gone.session.start();
     await flushMicrotasks();
     expect(gone.room().phase).toBe('ended');
 
-    const full = setup({ join: async () => Promise.reject(new ApiError(409, 'PARTY_FULL', 'Full.')) });
-    full.session.start();
+    const gone2 = setup({ join: async () => Promise.reject(new ApiError(403, 'NOT_PARTICIPANT', 'x')) });
+    gone2.session.start();
     await flushMicrotasks();
-    expect(full.room().phase).toBe('failed');
-    expect(full.room().failure).toMatch(/full/i);
+    expect(gone2.room().phase).toBe('failed');
+    expect(gone2.room().failure).toBe("You're no longer in this party. Open the invite link to join again.");
+    expect(gone2.sockets).toHaveLength(0);
   });
 
   it('PRESENCE updates the list: whole participant on UPDATED, userId only on LEFT', async () => {

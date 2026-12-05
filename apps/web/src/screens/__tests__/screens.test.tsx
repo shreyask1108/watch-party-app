@@ -2,7 +2,7 @@ import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api/http';
 import type { InvitePreview, MyParties } from '../../api/party';
-import { inviteTokenFor, takeTicket } from '../../party/inviteTokens';
+import { takeTicket } from '../../party/handoff';
 import { useAuth } from '../../store/auth';
 import { useToast } from '../../store/toast';
 import { admin, fakeApi, nonSubscriber, renderApp, resetStores, subscriber } from './helpers';
@@ -79,12 +79,11 @@ describe('Home (005 §5)', () => {
     }
   });
 
-  it('Rejoin keeps the invite token and opens the room', async () => {
+  it('Rejoin is a first join through the party\'s current link', async () => {
     resetStores(subscriber);
     renderApp('/', fakeApi({ myParties: vi.fn(() => Promise.resolve(parties)), invitePreview: vi.fn(() => pending<InvitePreview>()) }));
     fireEvent.click((await screen.findAllByRole('button', { name: 'Rejoin' }))[0] as HTMLElement);
-    await waitFor(() => expect(where()).toBe('/party/1'));
-    expect(inviteTokenFor('1')).toBe('TOKEN1');
+    await waitFor(() => expect(where()).toBe('/wp/TOKEN1?join=1'));
   });
 
   it('"Start a watch party" is clickable for a non-subscriber', async () => {
@@ -126,16 +125,15 @@ describe('Create and Upsell (005 §5.2, §7)', () => {
     await waitFor(() => expect(where()).toBe('/wp/abcDEF1234567890xyz'));
   });
 
-  it('a subscriber gets the form; submit creates and opens the room', async () => {
+  it('a subscriber gets the form; submit creates, then joins through the invite', async () => {
     resetStores(subscriber);
     const createParty = vi.fn(() => Promise.resolve({ partyId: '77', inviteUrl: 'http://x/wp/TOK77', status: 'READY' as const }));
     renderApp('/create', fakeApi({ createParty, invitePreview: vi.fn(() => pending<InvitePreview>()) }));
     fireEvent.change(await screen.findByPlaceholderText('Friday night'), { target: { value: ' Movie night ' } });
     fireEvent.click(await screen.findByRole('button', { name: /Big Buck Bunny/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Create party' }));
-    await waitFor(() => expect(where()).toBe('/party/77'));
+    await waitFor(() => expect(where()).toBe('/wp/TOK77?join=1'));
     expect(createParty).toHaveBeenCalledWith({ contentId: 'bbb', capacity: 10, title: 'Movie night' }, expect.any(String));
-    expect(inviteTokenFor('77')).toBe('TOK77');
   });
 
   it('a subscriber refused anyway (stale flag) lands on Upsell', async () => {
@@ -167,12 +165,13 @@ describe('Invite (005 §6)', () => {
 
   it('signed in: joins, hands the ticket to the room, keeps the token', async () => {
     resetStores(nonSubscriber);
-    const join = vi.fn(() => Promise.resolve({ wsUrl: 'ws://x/ws', ticket: 'T1' }));
+    const join = vi.fn(() => Promise.resolve({ wsUrl: 'ws://x/ws', ticket: 'T1', title: 'Friday night', inviteUrl: 'http://x/wp/TOK' }));
     renderApp('/wp/TOK', fakeApi({ invitePreview: vi.fn(() => Promise.resolve(preview)), join }));
     fireEvent.click(await screen.findByRole('button', { name: 'Join' }));
     await waitFor(() => expect(where()).toBe('/party/9'));
     expect(join).toHaveBeenCalledWith('9', expect.objectContaining({ inviteToken: 'TOK', forceHandoff: false }));
-    expect(inviteTokenFor('9')).toBe('TOK');
+    // Nothing about the invite is kept: the room reconnects by party id.
+    expect(Object.keys(window.localStorage).filter((k) => /invite/i.test(k))).toEqual([]);
     // The room mounted and took the ticket rather than joining again.
     expect(takeTicket('9')).toBeNull();
     expect(join).toHaveBeenCalledTimes(1);
@@ -182,7 +181,7 @@ describe('Invite (005 §6)', () => {
     resetStores(nonSubscriber);
     const join = vi.fn()
       .mockRejectedValueOnce(new ApiError(409, 'DEVICE_CONFLICT', 'x', { deviceLabel: 'Firefox on Windows' }))
-      .mockResolvedValueOnce({ wsUrl: 'ws://x/ws', ticket: 'T2' });
+      .mockResolvedValueOnce({ wsUrl: 'ws://x/ws', ticket: 'T2', title: null, inviteUrl: 'http://x/wp/TOK' });
     renderApp('/wp/TOK', fakeApi({ invitePreview: vi.fn(() => Promise.resolve(preview)), join }));
     fireEvent.click(await screen.findByRole('button', { name: 'Join' }));
     expect(await screen.findByText(/already in this party on Firefox on Windows/)).toBeTruthy();

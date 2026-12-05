@@ -5,7 +5,7 @@ import { useAuth } from '../store/auth';
 /** The party API, injectable so screens can be tested with a fake. */
 export type Api = Pick<
   PartyApi,
-  'register' | 'login' | 'me' | 'catalog' | 'createParty' | 'myParties' | 'invitePreview' | 'join' | 'leave' | 'playback'
+  'register' | 'login' | 'me' | 'catalog' | 'createParty' | 'myParties' | 'invitePreview' | 'join' | 'reconnect' | 'leave' | 'playback'
 >;
 
 export function browserApi(): Api {

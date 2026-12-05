@@ -40,7 +40,8 @@ export interface RoomActions {
 export interface RoomViewProps {
   room: RoomState;
   partyTitle: string | null;
-  inviteUrl: string;
+  /** Null until the first ticket arrives. */
+  inviteUrl: string | null;
   media: Media;
   tracks: TrackList;
   /** The `<video>` element; always mounted so the player survives state changes. */
@@ -77,7 +78,8 @@ export function RoomView({ room, partyTitle, inviteUrl, media, tracks, player, a
           {room.participants.length} of {room.state?.capacity ?? '—'}
         </span>
         <SecondaryButton
-          onClick={() => void navigator.clipboard?.writeText(inviteUrl).then(() => setCopied(true))}
+          disabled={!inviteUrl}
+          onClick={() => inviteUrl && void navigator.clipboard?.writeText(inviteUrl).then(() => setCopied(true))}
         >
           {copied ? 'Link copied' : 'Copy invite link'}
         </SecondaryButton>

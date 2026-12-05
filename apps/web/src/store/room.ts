@@ -18,7 +18,10 @@ export interface RoomState {
   phase: RoomPhase;
   connection: 'connecting' | 'open' | 'reconnecting' | 'stopped';
   partyId: string | null;
-  inviteToken: string | null;
+  /** From the join/reconnect response, for the header (003 §5). */
+  partyTitle: string | null;
+  /** The party's current invite link, for the copy button. */
+  inviteUrl: string | null;
   you: You | null;
   state: PartyState | null;
   participants: Participant[];
@@ -41,7 +44,8 @@ export const initialRoom: RoomState = {
   phase: 'joining',
   connection: 'connecting',
   partyId: null,
-  inviteToken: null,
+  partyTitle: null,
+  inviteUrl: null,
   you: null,
   state: null,
   participants: [],

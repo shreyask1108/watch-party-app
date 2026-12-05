@@ -43,6 +43,9 @@ export function joinErrorCopy(e: unknown, capacity?: number): string {
         : 'This party is full. Ask the host if a seat frees up.';
     case 'PARTY_ENDED':
       return 'This party no longer exists';
+    case 'NOT_PARTICIPANT':
+      // Reconnect found no seat: only the invite gets them back (005 §8a).
+      return "You're no longer in this party. Open the invite link to join again.";
     case 'UNAUTHORIZED':
       return 'Please sign in again.';
     default:
@@ -51,7 +54,7 @@ export function joinErrorCopy(e: unknown, capacity?: number): string {
   }
 }
 
-/** Home's recently-ended wording (005 §5.1). */
+/** Home's recently-ended wording: the host's own history, first person (005 §5.1). */
 export const END_REASON_COPY: Record<EndReason, string> = {
   HOST_ENDED: 'You ended it',
   HOST_TIMEOUT: 'Host away too long',
@@ -59,12 +62,15 @@ export const END_REASON_COPY: Record<EndReason, string> = {
   ABANDONED: 'Everyone left',
 };
 
-/**
- * The toast after a party ends (005 §8.8). Worded per reason; "You ended it"
- * only makes sense to the host, so a participant hears who did.
- */
-export function endedToast(reason: EndReason | null, isHost: boolean): string {
-  if (reason === null) return 'This party has ended';
-  const why = reason === 'HOST_ENDED' && !isHost ? 'The host ended it' : END_REASON_COPY[reason];
-  return `This party has ended · ${why}`;
+/** The live toast is seen in the room by everyone, so third person (005 §8.8). */
+export const END_REASON_LIVE_COPY: Record<EndReason, string> = {
+  HOST_ENDED: 'The host ended it',
+  HOST_TIMEOUT: 'The host was away too long',
+  IDLE: 'It went idle after the film',
+  ABANDONED: 'Everyone left',
+};
+
+/** The toast after a party ends (005 §8.8). */
+export function endedToast(reason: EndReason | null): string {
+  return reason === null ? 'This party has ended' : `This party has ended · ${END_REASON_LIVE_COPY[reason]}`;
 }

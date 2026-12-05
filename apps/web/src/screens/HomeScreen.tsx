@@ -7,7 +7,6 @@ import { PrimaryButton, SecondaryButton } from '../components/Buttons';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { StatusPill } from '../components/StatusPill';
 import { END_REASON_COPY } from '../party/errors';
-import { rememberInviteToken } from '../party/inviteTokens';
 import { useToast } from '../store/toast';
 import { AppHeader } from './Header';
 
@@ -32,10 +31,8 @@ export function HomeScreen() {
     api.myParties().then(setData, () => setError("Couldn't load your parties. Refresh to try again."));
   }, [api]);
 
-  const rejoin = (p: OpenParty) => {
-    rememberInviteToken(p.partyId, inviteTokenOf(p.inviteUrl));
-    navigate(`/party/${p.partyId}`);
-  };
+  // A first join from this page, through the party's current link (003 §9a).
+  const rejoin = (p: OpenParty) => navigate(`/wp/${inviteTokenOf(p.inviteUrl)}?join=1`);
 
   const copy = (p: OpenParty) => {
     void navigator.clipboard?.writeText(p.inviteUrl).then(() => setCopied(p.partyId));

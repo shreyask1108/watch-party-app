@@ -64,7 +64,7 @@ Party-service work these require:
 - [x] Protocol + realtime: `STATE` carries `content`
 - [x] Reconnect endpoint; join/reconnect return `title`, `inviteUrl`
 - [x] Trusted-proxy client IP for the preview rate limit
-- [ ] Client: reconnect by party id, no stored invite token; third-person live toast
+- [x] Client: reconnect by party id, no stored invite token; third-person live toast
 
 Found while running the demo in real Chrome and fixed here:
 - `HlsPlayerAdapter` reported the `waiting` event that browsers fire for

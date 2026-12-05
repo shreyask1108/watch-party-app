@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { useNavigate, useParams } from 'react-router';
 import { useApi } from '../../app/api';
 import { deviceId, deviceLabel } from '../../party/device';
 import { endedToast } from '../../party/errors';
-import { inviteTokenFor, rememberInviteToken, takeTicket } from '../../party/inviteTokens';
+import { takeTicket } from '../../party/handoff';
 import { PartySession } from '../../party/PartySession';
 import type { SocketLike } from '../../realtime/WsClient';
 import { initialRoom, useRoom } from '../../store/room';
@@ -16,7 +16,8 @@ const NO_TRACKS: TrackList = { audio: [], subtitles: [], audioId: -1, subtitleId
 
 /**
  * `/party/:id`: owns the `<video>`, its adapter, and the session; renders
- * `RoomView` from the room store.
+ * `RoomView` from the room store. Needs only the party id: the first ticket
+ * comes from the invite page, and every later one from reconnect (005 §8a).
  */
 export function PartyRoomScreen() {
   const { id = '' } = useParams();
@@ -25,24 +26,21 @@ export function PartyRoomScreen() {
   const showToast = useToast((s) => s.show);
   const room = useRoom();
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [inviteToken] = useState(() => inviteTokenFor(id));
   // Taken once per mount; StrictMode's re-run reuses it (state survives).
   const [initialTicket] = useState(() => takeTicket(id));
   const [session, setSession] = useState<PartySession | null>(null);
   const [adapter, setAdapter] = useState<HlsPlayerAdapter | null>(null);
-  const [partyTitle, setPartyTitle] = useState<string | null>(null);
   const [media, setMedia] = useState<Media>({ positionMs: 0, durationMs: 0, autoplayMuted: false });
   const [tracks, setTracks] = useState<TrackList>(NO_TRACKS);
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!inviteToken || !video) return;
+    if (!video) return;
     useRoom.setState(initialRoom, true);
     const player = new HlsPlayerAdapter(video);
     const s = new PartySession({
       api,
       partyId: id,
-      inviteToken,
       deviceId: deviceId(),
       deviceLabel: deviceLabel(),
       initialTicket,
@@ -51,7 +49,6 @@ export function PartyRoomScreen() {
       createSocket: (url) => new WebSocket(url) as unknown as SocketLike,
       random: Math.random,
       store: { get: useRoom.getState, set: (p) => useRoom.setState(p) },
-      onJoined: () => rememberInviteToken(id, inviteToken),
     });
     s.start();
     setSession(s);
@@ -65,13 +62,7 @@ export function PartyRoomScreen() {
       s.stop();
       player.destroy();
     };
-  }, [api, id, inviteToken, initialTicket]);
-
-  // The party's own name comes from the public preview; the snapshot doesn't carry it.
-  useEffect(() => {
-    if (!inviteToken) return;
-    api.invitePreview(inviteToken).then((p) => setPartyTitle(p.title), () => undefined);
-  }, [api, inviteToken]);
+  }, [api, id, initialTicket]);
 
   // Media position and tracks for the controls; the engine never reads these.
   useEffect(() => {
@@ -98,29 +89,18 @@ export function PartyRoomScreen() {
   // Leaving the room: ENDED goes home with a toast (005 §8.8); LEFT goes home quietly (005 §9).
   useEffect(() => {
     if (room.phase === 'ended') {
-      showToast(room.failure ?? endedToast(room.endReason, room.you?.isHost === true));
+      showToast(room.failure ?? endedToast(room.endReason));
       navigate('/', { replace: true });
     } else if (room.phase === 'left') {
       navigate('/', { replace: true });
     }
-  }, [room.phase, room.failure, room.endReason, room.you, navigate, showToast]);
-
-  if (!inviteToken) {
-    return (
-      <main className="center-page">
-        <section className="card">
-          <p>Open the invite link again to rejoin this party.</p>
-          <Link to="/" className="btn btn-secondary">Go home</Link>
-        </section>
-      </main>
-    );
-  }
+  }, [room.phase, room.failure, room.endReason, navigate, showToast]);
 
   return (
     <RoomView
       room={room}
-      partyTitle={partyTitle}
-      inviteUrl={`${window.location.origin}/wp/${inviteToken}`}
+      partyTitle={room.partyTitle}
+      inviteUrl={room.inviteUrl}
       media={media}
       tracks={tracks}
       player={<video ref={videoRef} className="video" playsInline />}
