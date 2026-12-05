@@ -39,7 +39,7 @@ content validation, feedback, and party finalization. Owns Postgres.
 ### Authenticated
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/v1/catalog?cursor=` | Party-eligible titles for the lobby picker |
+| `GET` | `/v1/catalog?cursor=` | Party-eligible titles for the lobby picker (§9c) |
 | `POST` | `/v1/parties` | Create (subscriber only) |
 | `POST` | `/v1/parties/{id}/join` | Claim seat, get WS ticket |
 | `POST` | `/v1/parties/{id}/invite/rotate` | Host: revoke and regenerate link |
@@ -214,7 +214,10 @@ Idempotent: a second call for an ended party changes nothing and returns
 - Caller must be a participant of the party
 - Accepted while party is `CONTENT_ENDED` or within 1h of `ENDED`
 - Upsert on `(party_id, user_id)` — retries are idempotent
-- Kafka `feedback_submitted { rating, hasComment }`
+- Kafka `feedback_submitted { rating, comment }` (`004-analytics.md` §3).
+  `comment` is the stored text, trimmed, or `null` if none was given. It is
+  free text addressed to Hotstar, never chat, and analytics stores it
+  detached from its author
 
 ## 8. Postgres schema
 
@@ -310,6 +313,25 @@ Requires adding `peak_participants SMALLINT` to `parties`, written by
 Steps 3–4 run only if step 2 removed a member. Idempotent: leaving a party
 you're not in (or an unknown party) returns `204`. The WebSocket
 `LEAVE` message calls the same Lua script.
+
+## 9c. Catalog
+
+`GET /v1/catalog?cursor=`
+
+```json
+{ "items": [
+    { "id": "bbb", "title": "Big Buck Bunny", "durationMs": 634584,
+      "posterUrl": "https://…" } ],
+  "nextCursor": "20" | null }
+```
+
+- Lists only titles the **caller** could select: `type == VOD`,
+  `partyEnabled`, available in the caller's region, and `minAge` ≤ the
+  caller's age (the same rules as §3 step 5)
+- Catalog order, 20 per page. `nextCursor` is opaque to clients; `null` on
+  the last page. A malformed cursor → `400 VALIDATION_FAILED`
+- No `playbackUrl`: in production that is a signed, party-scoped URL, issued
+  only through content selection (§6)
 
 ## 10. Mock adapters
 
