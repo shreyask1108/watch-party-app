@@ -28,6 +28,8 @@ party:
   # Shared with realtime and analytics for verification. Dev default only.
   jwt-secret: ${JWT_SECRET:dev-only-secret-change-me-0123456789abcdef}
   worker-id: ${WORKER_ID:0}
+  # Peers whose X-Forwarded-For is believed (IPs or hostnames, comma-separated); 003 §4.
+  trusted-proxies: ${TRUSTED_PROXIES:}
   public-web-url: ${PUBLIC_WEB_URL:http://localhost:5173}
   ws-url: ${PUBLIC_WS_URL:ws://localhost:8081/ws}
   kafka:
