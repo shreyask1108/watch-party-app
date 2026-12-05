@@ -2,6 +2,10 @@ import Hls from 'hls.js';
 import type { PlayerPort, Unsubscribe } from './PlayerPort';
 
 const HLS_MIME = 'application/vnd.apple.mpegurl';
+/** `HTMLMediaElement.HAVE_FUTURE_DATA`: enough to play forward. */
+const HAVE_FUTURE_DATA = 3;
+/** A seek that hasn't finished by now is waiting on the network, not just the decoder. */
+export const SEEK_STALL_GRACE_MS = 500;
 
 /** An audio or subtitle track. Selection is local to this viewer (product spec §5). */
 export interface MediaTrack {
@@ -183,9 +187,49 @@ export class HlsPlayerAdapter implements PlayerPort {
     return 0;
   }
 
+  /**
+   * A stall is playback stopped for lack of data. Browsers also fire
+   * `waiting` for every seek while playing, even into buffered media; passing
+   * those on makes the engine "recover" by seeking again, which fires
+   * `waiting` again, forever. So a `waiting` during a seek counts only if the
+   * seek target turns out not to be buffered: the seek is still running after
+   * a short grace, or it completes without enough data to play.
+   */
   onStall(cb: () => void): Unsubscribe {
-    this.video.addEventListener('waiting', cb);
-    return () => this.video.removeEventListener('waiting', cb);
+    const v = this.video;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let seekWaited = false;
+    const clear = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+    };
+    const onWaiting = () => {
+      if (!v.seeking) {
+        cb();
+        return;
+      }
+      seekWaited = true;
+      clear();
+      timer = setTimeout(() => {
+        timer = null;
+        if (v.seeking && !v.paused) {
+          seekWaited = false;
+          cb();
+        }
+      }, SEEK_STALL_GRACE_MS);
+    };
+    const onSeeked = () => {
+      clear();
+      if (seekWaited && !v.paused && v.readyState < HAVE_FUTURE_DATA) cb();
+      seekWaited = false;
+    };
+    v.addEventListener('waiting', onWaiting);
+    v.addEventListener('seeked', onSeeked);
+    return () => {
+      clear();
+      v.removeEventListener('waiting', onWaiting);
+      v.removeEventListener('seeked', onSeeked);
+    };
   }
 
   onCanPlay(cb: () => void): Unsubscribe {

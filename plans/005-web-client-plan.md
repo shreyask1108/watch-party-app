@@ -11,24 +11,24 @@
 another browser, and watch in sync with host controls.
 
 ## In scope
-- [ ] `WsClient.ts`: connect with ticket, jittered exponential reconnect,
+- [x] `WsClient.ts`: connect with ticket, jittered exponential reconnect,
       honours `RECONNECT_HINT`, re-runs join on reconnect
-- [ ] Wire `WsClient` → `SyncEngine` → `HlsPlayerAdapter`
-- [ ] Zustand store subscribing to engine `SyncView` and party data
-- [ ] Screens: login (email), home (create party **and the host's party
+- [x] Wire `WsClient` → `SyncEngine` → `HlsPlayerAdapter`
+- [x] Zustand store subscribing to engine `SyncView` and party data
+- [x] Screens: login (email), home (create party **and the host's party
       list** — open parties with rejoin and copy-link, recent ended below),
       catalog picker,
       invite preview (unauthenticated), party room
-- [ ] Party room: player, host controls (play/pause/seek, debounced seek bar),
+- [x] Party room: player, host controls (play/pause/seek, debounced seek bar),
       participant list, invite link copy, capacity display
-- [ ] Participant view: no controls; capabilities from snapshot `you.isHost`
-- [ ] Participant "Leave party" button (REST leave); host sees "End party" instead
-- [ ] Admin accounts: no party UI; redirected to `/admin` placeholder
-- [ ] Non-subscriber "Create party" → upsell screen
-- [ ] Error handling for `PARTY_FULL`, `PARTY_ENDED`, `DEVICE_CONFLICT`
+- [x] Participant view: no controls; capabilities from snapshot `you.isHost`
+- [x] Participant "Leave party" button (REST leave); host sees "End party" instead
+- [x] Admin accounts: no party UI; redirected to `/admin` placeholder
+- [x] Non-subscriber "Create party" → upsell screen
+- [x] Error handling for `PARTY_FULL`, `PARTY_ENDED`, `DEVICE_CONFLICT`
       (prompt + retry with `forceHandoff`)
-- [ ] Debug overlay (toggle): drift, offset, seq — invaluable for the demo
-- [ ] Subtitle/audio track selection is local only
+- [x] Debug overlay (toggle): drift, offset, seq — invaluable for the demo
+- [x] Subtitle/audio track selection is local only
 
 ## Spec changes made before implementation
 Approved by the user at the start of this plan, committed before the code:
@@ -51,6 +51,13 @@ Party-service work these require:
 - [x] Register accepts optional `displayName`
 - [x] `createdToday` in `GET /v1/me/parties`
 - [x] Protocol + realtime: `STATE` carries `content`
+
+Found while running the demo in real Chrome and fixed here:
+- `HlsPlayerAdapter` reported the `waiting` event that browsers fire for
+  every seek as a stall. The engine's recovery then seeked again, looping
+  every ~70ms and counting each loop toward the 480p floor. A `waiting`
+  during a seek now counts only if the seek target isn't buffered (seek
+  still running after 500ms, or completes without playable data)
 
 ## Tests
 - Component tests for host vs participant capability rendering
