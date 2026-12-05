@@ -80,6 +80,16 @@ jobs:
           for url in localhost:8080/healthz localhost:8081/healthz localhost:8082/healthz localhost:5173/healthz; do
             curl -fsS "http://$url" > /dev/null && echo "ok $url"
           done
+      - name: Party connects as its least-privilege role, which cannot read analytics (003 §8, 004 §7)
+        run: |
+          psql() { docker compose -f infra/docker-compose.yml exec -T postgres psql -v ON_ERROR_STOP=1 -tA "$@"; }
+          test "$(psql -U watchparty -d watchparty -c "SELECT rolsuper FROM pg_roles WHERE rolname = 'party'")" = f
+          test "$(psql -U watchparty -d watchparty -c "SELECT count(*) > 0 FROM pg_stat_activity WHERE usename = 'party'")" = t
+          test "$(psql -U watchparty -d watchparty -c "SELECT count(*) FROM pg_stat_activity WHERE usename = 'watchparty' AND application_name LIKE 'PostgreSQL JDBC%'")" = 0
+          if out=$(psql -U party -d watchparty -c 'SELECT count(*) FROM analytics.events' 2>&1); then
+            echo "party role read analytics.events: $out"; exit 1
+          fi
+          echo "$out" | grep -q 'permission denied' && echo "party role refused: $out"
       - name: Logs on failure
         if: failure()
         run: docker compose -f infra/docker-compose.yml logs

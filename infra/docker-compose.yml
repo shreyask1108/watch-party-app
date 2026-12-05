@@ -43,13 +43,29 @@ services:
       timeout: 5s
       retries: 20
 
+  # One-shot: each service's own database user, never the superuser, and
+  # the analytics schema (003 §8, 004 §7). Idempotent.
+  db-init:
+    image: postgres:16-alpine
+    environment:
+      PGHOST: postgres
+      PGUSER: watchparty
+      PGPASSWORD: watchparty
+      PGDATABASE: watchparty
+    command: ["psql", "-v", "ON_ERROR_STOP=1", "-v", "party_password=party",
+              "-v", "analytics_password=analytics", "-f", "/init/init.sql"]
+    volumes: ["./postgres/init.sql:/init/init.sql:ro"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
   party:
     build: ../apps/party
     environment:
       PORT: "8080"
       DATABASE_URL: jdbc:postgresql://postgres:5432/watchparty
-      DATABASE_USER: watchparty
-      DATABASE_PASSWORD: watchparty
+      # Least privilege: owns its own schemas, no grants on analytics (003 §8).
+      DATABASE_USER: party
+      DATABASE_PASSWORD: party
       REDIS_URL: redis://redis:6379
       KAFKA_BROKERS: redpanda:9092
       ADAPTERS: mock
@@ -62,6 +78,7 @@ services:
     ports: ["8080:8080"]
     depends_on:
       postgres: { condition: service_healthy }
+      db-init: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
       redpanda: { condition: service_healthy }
 
@@ -79,19 +96,6 @@ services:
       redis: { condition: service_healthy }
       redpanda: { condition: service_healthy }
 
-  # One-shot: the analytics role and the schema it owns (004 §7). Idempotent.
-  analytics-db-init:
-    image: postgres:16-alpine
-    environment:
-      PGHOST: postgres
-      PGUSER: watchparty
-      PGPASSWORD: watchparty
-      PGDATABASE: watchparty
-    command: ["psql", "-v", "ON_ERROR_STOP=1", "-v", "analytics_password=analytics", "-f", "/init/analytics-init.sql"]
-    volumes: ["./postgres/analytics-init.sql:/init/analytics-init.sql:ro"]
-    depends_on:
-      postgres: { condition: service_healthy }
-
   analytics:
     build: ../apps/analytics
     environment:
@@ -103,7 +107,7 @@ services:
     depends_on:
       redpanda: { condition: service_healthy }
       postgres: { condition: service_healthy }
-      analytics-db-init: { condition: service_completed_successfully }
+      db-init: { condition: service_completed_successfully }
 
   web:
     build:

@@ -1,28 +1,40 @@
-// Package testdb gives tests a fresh database per test, bootstrapped as infra
-// does (an analytics role that owns the analytics schema; 004 §7), migrated,
-// and connected as that role. Test-only.
+// Package testdb gives tests a fresh database per test, bootstrapped by
+// running infra/postgres/init.sql with psql, exactly as compose does (the
+// party and analytics roles; 003 §8, 004 §7), migrated, and connected as the
+// analytics role. Test-only.
 package testdb
 
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/shreyask1108/watch-party-app/apps/analytics/internal/store"
 )
 
 var (
-	superURL string
-	next     atomic.Int64
+	superURL  string
+	container *tcpostgres.PostgresContainer
+	next      atomic.Int64
 )
+
+// InitSQL is the stack's database bootstrap.
+func InitSQL() string {
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Join(filepath.Dir(file), "..", "..", "..", "..", "infra", "postgres", "init.sql")
+}
 
 // Main starts Postgres for a package's tests: call it from TestMain.
 func Main(m *testing.M) {
@@ -35,7 +47,8 @@ func Main(m *testing.M) {
 		superURL, err = c.ConnectionString(ctx, "sslmode=disable")
 	}
 	if err == nil {
-		err = exec(ctx, superURL, Bootstrap...)
+		container = c
+		err = c.CopyFileToContainer(ctx, InitSQL(), "/init.sql", 0o644)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "postgres:", err)
@@ -46,17 +59,19 @@ func Main(m *testing.M) {
 	os.Exit(code)
 }
 
-// Bootstrap is cluster-wide setup, as infra/postgres/analytics-init.sql: the
-// analytics role, and a party-service role with no grants on the schema.
-var Bootstrap = []string{
-	`CREATE ROLE analytics LOGIN PASSWORD 'analytics'`,
-	`CREATE ROLE party LOGIN PASSWORD 'party'`,
-}
-
-// PerDatabase is run as the superuser in each database (also infra's).
-var PerDatabase = []string{
-	`CREATE SCHEMA IF NOT EXISTS analytics AUTHORIZATION analytics`,
-	`REVOKE ALL ON SCHEMA analytics FROM PUBLIC`,
+// initDatabase runs init.sql in one database, as compose's db-init does.
+func initDatabase(ctx context.Context, name string) error {
+	code, out, err := container.Exec(ctx, []string{"psql", "-U", "watchparty", "-d", name,
+		"-v", "ON_ERROR_STOP=1", "-v", "party_password=party", "-v", "analytics_password=analytics",
+		"-f", "/init.sql"}, tcexec.Multiplexed())
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		msg, _ := io.ReadAll(out)
+		return fmt.Errorf("init.sql exited %d: %s", code, msg)
+	}
+	return nil
 }
 
 func exec(ctx context.Context, dsn string, stmts ...string) error {
@@ -73,9 +88,18 @@ func exec(ctx context.Context, dsn string, stmts ...string) error {
 	return nil
 }
 
+// Reinit runs init.sql again in db's database (it is idempotent).
+func (db DB) Reinit(t *testing.T) {
+	t.Helper()
+	if err := initDatabase(context.Background(), db.Name); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // DB is one test's database.
 type DB struct {
 	Pool *pgxpool.Pool
+	Name string
 	// URL connects as the analytics role; SuperURL and PartyURL as the others.
 	URL, SuperURL, PartyURL string
 }
@@ -88,10 +112,10 @@ func New(t *testing.T) DB {
 	if err := exec(ctx, superURL, `CREATE DATABASE `+name); err != nil {
 		t.Fatal(err)
 	}
-	db := DB{SuperURL: withDB(superURL, name, "", "")}
+	db := DB{Name: name, SuperURL: withDB(superURL, name, "", "")}
 	db.URL = withDB(superURL, name, "analytics", "analytics")
 	db.PartyURL = withDB(superURL, name, "party", "party")
-	if err := exec(ctx, db.SuperURL, PerDatabase...); err != nil {
+	if err := initDatabase(ctx, name); err != nil {
 		t.Fatal(err)
 	}
 	pool, err := store.Open(ctx, db.URL)
