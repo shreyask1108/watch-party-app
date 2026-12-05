@@ -1,6 +1,6 @@
 # Plan 008 — Host Grace and Party Lifecycle
 
-**Status:** In progress
+**Status:** Done
 **Implements:** `specs/technical/002-realtime-service.md` §3.4, §7.3, §8
 (`grace`, `content`, `idle`), §9; product FR-7, FR-8
 **Branch:** `feat/008-host-grace-lifecycle`
@@ -29,9 +29,8 @@ Close host tab → countdown everywhere, video keeps playing → reopen →
 controls back with jump-back offered. Let a title finish → party stays open.
 
 ## Clarifications made during implementation
-Where the spec is silent or doesn't fit. **Pending approval in the PR
-review**; once approved, 000 §5.1/§6, 002 §7.3/§8/§9 and 003 §3 get the
-matching spec edits.
+Where the spec was silent or didn't fit. All approved in PR #8 review and
+now in 000 §5.1/§6, 002 §3.4/§7.3/§8/§9/§12 and 003 §3/§5.1.
 
 - **Flap cap counting.** "More than 3 episodes within 10 minutes" counts
   absences that *started* within the last 10 minutes, this one included:
@@ -59,10 +58,10 @@ matching spec edits.
 - **Idle "activity".** In `CONTENT_ENDED`, activity = the moment the title
   ended (its anchor) or the latest chat message's `serverTs`, whichever is
   later; read in the re-check, so chat costs no extra writes
-- **Empty party → `ABANDONED`, not `IDLE`.** §8 says "end `IDLE`" for both
-  idle cases, but `ABANDONED` ("Everyone left", 005 §8.8) otherwise has no
-  producer. "In the room" = any member not `JOINING`. The host's seat is
-  never released, so in practice this ends parties nobody ever entered
+- **Empty party: `ABANDONED` only if nobody ever entered.** A party nobody
+  ever connected to (`party:{pid}:heartbeats` empty) ends `ABANDONED`; a
+  room that emptied after people came ends `IDLE`. "In the room" = any
+  member not `JOINING`
 - **Empty-party scheduling in the party service.** Nothing else would put
   a never-entered party on `idle:deadlines`, so `seedState` (create and
   rehydration) `ZADD NX`s `pid` at Redis `TIME + 10 min`, before the state
@@ -89,3 +88,9 @@ matching spec edits.
 ## Gaps found
 - Plan 007 (PR #7) was not merged when this started; the branch was
   stacked on it, then rebased onto `main` once #7 merged
+
+## Done
+All in-scope items shipped and CI green on PR #8 (spec commit `157595a`).
+Follow-up for 005 §8.8: its `ABANDONED` copy ("Everyone left") predates
+the rule that `ABANDONED` now means nobody ever entered.
+
