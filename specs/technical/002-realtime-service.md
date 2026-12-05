@@ -123,6 +123,10 @@ ReactionId = 'heart' | 'laugh' | 'wow' | 'sad' | 'angry' | 'fire' | 'clap' | 'pa
 `NOT_HOST`, `RATE_LIMITED`, `MUTED`, `INVALID_STATE`, `INVALID_COMMAND`,
 `MESSAGE_TOO_LONG`, `PARTY_ENDED`, `UNAVAILABLE` (Redis unreachable; retry).
 
+`ERROR.message` is always a short, user-facing sentence that the client can
+display as is. It is never a raw internal error message, an internal code, or a
+stack trace. Clients switch on `code`; `message` is only for display.
+
 ## 2. Connection lifecycle
 
 1. Client connects: `wss://…/ws?ticket={ticket}`
@@ -190,7 +194,19 @@ On PAUSE/SEEK/END: `ZREM` or re-score. These run outside `apply_cmd.lua`:
 
 ### 3.5 SELECT_CONTENT
 1. Host check; status in `LOBBY | READY | CONTENT_ENDED`
-2. Party service validates entitlement + `party_enabled` (internal call)
+2. Party service validates entitlement + `party_enabled` (internal call).
+   Rejected → `ERROR INVALID_COMMAND`, with `message` mapped from the validate
+   `reason` to a fixed user-facing string:
+
+   | `reason` | `message` |
+   |---|---|
+   | `SUBSCRIPTION_REQUIRED` | A subscription is needed to choose a title. |
+   | `CONTENT_NOT_FOUND` | That title isn't available. |
+   | `CONTENT_NOT_VOD` | Live titles can't be watched in a party. |
+   | `CONTENT_NOT_PARTY_ENABLED` | That title can't be watched in a party. |
+   | `REGION_RESTRICTED` | That title isn't available in your region. |
+   | `AGE_RESTRICTED` | That title is age-restricted. |
+   | anything else | That title can't be played right now. |
 3. Set `content_id`, `duration_ms`, `content` (metadata from the validate
    response), `position_ms = 0`, `status = READY`, `seq++`
 4. Set `ready = false` on every member's profile (same script as step 3)

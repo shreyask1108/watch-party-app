@@ -1,6 +1,6 @@
 # Plan 004 — Realtime Core
 
-**Status:** In progress
+**Status:** Done
 **Implements:** `specs/technical/002-realtime-service.md` §1–§4, §11 (health only)
 **Branch:** `feat/004-realtime-core`
 **Depends on:** 001, 003
@@ -57,13 +57,14 @@ Party-service and protocol work these changes require:
 - [x] Protocol: drop `Content.playbackUrl` (schema, generated TS, Go, fixtures)
 
 Clarifications made during implementation, where the spec is silent
-(flagged in the PR for approval):
+(flagged in the PR, approved by the user):
 - A member still `JOINING` (seat claimed, never connected) is left out of
   `participants`; `HANDOFF_PENDING` counts as `CONNECTED`
 - The 5/s host-command limit is a per-socket token bucket: only the host can
   send these, and the host has one socket
-- A validate rejection is `ERROR INVALID_COMMAND`; the §11 reason code is in
-  `message`, since it isn't a protocol error code
+- A validate rejection is `ERROR INVALID_COMMAND`. Approved with a tightening:
+  `ERROR.message` is always a short user-facing string, never a raw internal
+  error or code. The validate `reason` maps to a fixed sentence (002 §1.4, §3.5)
 - `serverTime` (PONG, SNAPSHOT) is the node clock plus a periodically sampled
   offset to Redis `TIME`, so it matches anchors without a Redis call per PING
 - Connect with a missing party state closes `4403`; Redis unreachable during
