@@ -1,6 +1,6 @@
 # Plan 007 — Presence, Reconnect, Hand-off
 
-**Status:** In progress
+**Status:** Done
 **Implements:** `specs/technical/002-realtime-service.md` §2 (second tab),
 §7.1, §7.2, §8 (`seats`), §10, §11 (drain); product FR-3, FR-10
 **Branch:** `feat/007-presence-resilience`
