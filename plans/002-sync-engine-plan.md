@@ -1,6 +1,6 @@
 # Plan 002 — Sync Engine
 
-**Status:** In progress
+**Status:** Done
 **Implements:** `specs/technical/001-sync-engine.md` (all)
 **Branch:** `feat/002-sync-engine`
 **Depends on:** 001
