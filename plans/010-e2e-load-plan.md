@@ -54,6 +54,14 @@ traceability table has no gaps.
   hosts, one party each, seats claimed with the invite; every socket takes
   its ticket from `/reconnect`. Run against a throwaway stack
 
+- **"Playing" means the position moves at playback speed.** The first CI
+  run failed AC-3: the stall check trusted the media element's flags
+  (`readyState`, `paused`), which can say "playing" while the position
+  stands still, and a seek moved the position without playing anything.
+  `progressing()` now requires movement between half and double the clock
+  rate, and AC-2, AC-3 and every "is it playing" wait use it. Recovery was
+  traced every 100ms to confirm the engine itself was right throughout
+
 ## Results (local, Apple Silicon, Docker Desktop 8 CPUs / 8 GB)
 | Test | Result |
 |---|---|

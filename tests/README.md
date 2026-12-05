@@ -84,7 +84,9 @@ npm run e2e -w @watch-party/e2e -- --grep "AC-4:"   # one AC
 each with the wall-clock time it read it (every context runs on one machine,
 one clock), and carries each reading forward to the latest read time at its
 playback rate — only if that video is actually advancing. The spread is the
-largest position minus the smallest at that instant.
+largest position minus the smallest at that instant. "Playing" always means
+the position moving at playback speed: media flags can claim a video plays
+while it stands still, and a seek moves the position without playing.
 
 AC-1 samples every 500ms for the whole run. The only samples not held to
 500ms are those inside a command's **propagation window**: from the host's

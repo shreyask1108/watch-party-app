@@ -1,4 +1,5 @@
 import { expect, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { progressing } from './drift';
 import type { User } from './stack';
 
 /**
@@ -19,8 +20,12 @@ export async function signIn(browser: Browser, user: User, deviceId?: string): P
   const context = await browser.newContext();
   await context.addInitScript(
     ([token, device]) => {
-      window.localStorage.setItem('wp.token', token);
-      if (device) window.localStorage.setItem('wp.deviceId', device);
+      try {
+        window.localStorage.setItem('wp.token', token);
+        if (device) window.localStorage.setItem('wp.deviceId', device);
+      } catch {
+        // about:blank has no storage; the app's own pages do.
+      }
     },
     [user.token, deviceId ?? ''] as const,
   );
@@ -85,12 +90,11 @@ export async function positionMs(page: Page): Promise<number> {
   return page.locator('video.video').evaluate((v: HTMLVideoElement) => v.currentTime * 1000);
 }
 
-/** Resolves once the local video is actually advancing (decoded frames, not just loaded). */
-export async function expectAdvancing(page: Page, overMs = 2000): Promise<void> {
-  const before = await positionMs(page);
-  await page.waitForTimeout(overMs);
-  const after = await positionMs(page);
-  expect(after - before, 'video position advances while playing').toBeGreaterThan(overMs * 0.5);
+/** Resolves once the local video's position is actually moving (decoded frames, not just loaded). */
+export async function expectAdvancing(page: Page): Promise<void> {
+  await expect
+    .poll(() => progressing(page, 1000), { timeout: 30_000, intervals: [0], message: 'video position advances while playing' })
+    .toBe(true);
 }
 
 export async function sendChat(page: Page, text: string): Promise<void> {

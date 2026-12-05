@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { advancing, allAdvancingFrom, DriftRecorder, read, SPREAD_LIMIT_MS, type Reading } from '../lib/drift';
+import { allAdvancingFrom, DriftRecorder, progressing, read, SPREAD_LIMIT_MS, type Reading } from '../lib/drift';
 import { closeAll, expectAdvancing, hostPlay, hostSeek, joinParty, type Member } from '../lib/room';
 import { createParty, newUser } from '../lib/stack';
 
@@ -37,7 +37,11 @@ test('AC-3: a participant stalled for 20s rejoins at the party position', async 
     const applied = await others.command('seek', () => hostSeek(hostMember.page, target), allAdvancingFrom(target));
     expect(applied.appliedAfterMs, 'unthrottled participants play on').toBeLessThan(10_000);
 
-    // 20s on, the throttled one never advanced, while the others did.
+    // The throttled one takes the seek too (its socket still works), then
+    // makes no progress for 20s while the others play on: a stall.
+    await expect
+      .poll(async () => (await read(slow.page)).positionMs, { timeout: 15_000, message: 'throttled participant applies the seek' })
+      .toBeGreaterThanOrEqual(target - SPREAD_LIMIT_MS);
     const stall: Reading[] = [];
     const watchSlow = async () => {
       const end = Date.now() + STALL_MS;
@@ -47,11 +51,16 @@ test('AC-3: a participant stalled for 20s rejoins at the party position', async 
       }
     };
     await Promise.all([others.watch(STALL_MS), watchSlow()]);
-    expect(stall.filter(advancing), 'the throttled participant is stalled throughout').toEqual([]);
+    const positions = stall.map((r) => r.positionMs);
+    const progressMs = Math.max(...positions) - Math.min(...positions);
+    await info.attach('stall.json', { body: JSON.stringify(stall, null, 2), contentType: 'application/json' });
+    expect(progressMs, 'the throttled participant made no progress for 20s').toBeLessThan(1000);
     expect(others.summary().maxSpreadMs).toBeLessThanOrEqual(SPREAD_LIMIT_MS);
 
     await cdp.send('Network.emulateNetworkConditions', OPEN);
-    await expect.poll(async () => advancing(await read(slow.page)), { timeout: 60_000, intervals: [50] }).toBe(true);
+    // Rejoined: playing again. Recovery first jumps to the prefetch point and
+    // waits there paused (001 §9 step 3); only the play after that counts.
+    await expect.poll(() => progressing(slow.page, 1000), { timeout: 60_000, intervals: [0] }).toBe(true);
     const rec = new DriftRecorder(members.map((m) => m.page), 250);
     await rec.watch(10_000);
     const summary = { stalledAt: stall.at(-1)?.positionMs, ...rec.summary() };

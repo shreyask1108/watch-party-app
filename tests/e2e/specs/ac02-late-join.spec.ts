@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { advancing, DriftRecorder, read, SPREAD_LIMIT_MS } from '../lib/drift';
+import { DriftRecorder, progressing, SPREAD_LIMIT_MS } from '../lib/drift';
 import { closeAll, expectAdvancing, hostPlay, joinParty, type Member } from '../lib/room';
 import { createParty, newUser } from '../lib/stack';
 
@@ -28,7 +28,7 @@ test('AC-2: a participant joining 15 minutes in begins within 500ms of the other
     members.push(late);
 
     // The moment the late joiner's video starts advancing, it is in sync.
-    await expect.poll(async () => advancing(await read(late.page)), { timeout: 60_000, intervals: [50] }).toBe(true);
+    await expect.poll(() => progressing(late.page, 1000), { timeout: 60_000, intervals: [0] }).toBe(true);
     const rec = new DriftRecorder(members.map((m) => m.page), 250);
     await rec.watch(30_000);
     const summary = rec.summary();

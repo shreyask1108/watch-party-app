@@ -147,3 +147,23 @@ export class DriftRecorder {
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
 }
+
+/**
+ * True when the page's position moves forward over `overMs` at playback
+ * speed (within half to double the clock). Media flags alone (`readyState`,
+ * `paused`) can claim a video plays while it stands still, and a seek moves
+ * the position without playing anything.
+ */
+export async function progressing(page: Page, overMs = 500): Promise<boolean> {
+  const before = await read(page);
+  await page.waitForTimeout(overMs);
+  const after = await read(page);
+  return playedBetween(before, after);
+}
+
+/** Pure half of `progressing`, for unit testing. */
+export function playedBetween(before: Reading, after: Reading): boolean {
+  const moved = after.positionMs - before.positionMs;
+  const elapsed = after.at - before.at;
+  return moved > elapsed / 2 && moved < elapsed * 2;
+}
