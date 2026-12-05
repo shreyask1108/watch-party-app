@@ -1,6 +1,6 @@
 # Plan 005 — Web Client (first demo)
 
-**Status:** In progress
+**Status:** Done
 **Implements:** `specs/technical/001-sync-engine.md` (integration),
 `003-party-service.md` (client side), product FR-1–FR-5
 **Branch:** `feat/005-web-client`
