@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -154,5 +155,39 @@ func TestBufferingEvent(t *testing.T) {
 	got := p.events(n, "buffering")
 	if len(got) != 1 || got[0].Topic != events.TopicPlayback || got[0].UserId != "u_kabir" || got[0].Props["durationMs"] != int64(3500) {
 		t.Fatalf("buffering events = %+v", got)
+	}
+}
+
+// 004 §11 "hot-path isolation": with the broker down, commands, chat and
+// joins go through at normal speed; events are dropped, never waited on.
+func TestBrokerDownLeavesTheHotPathAlone(t *testing.T) {
+	kafka, err := events.NewKafka([]string{"127.0.0.1:1"}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(kafka.Close)
+	n := startNode(t, func(c *Config) { c.Events = kafka })
+	p := seedParty(t, newRedis(t), p0host, withContent("bbb", 600_000))
+
+	// More events than the producer buffers, so later ones are refused at once.
+	start := time.Now()
+	for range 20_000 {
+		kafka.Publish(events.Event{Topic: events.TopicInteraction, Type: "chat_sent", PartyId: p.pid})
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("publishing with the broker down took %v", d)
+	}
+
+	start = time.Now()
+	host, _ := n.connect(t, p.join(p0host, "d"))
+	guest, _ := n.connect(t, p.join(p.uid("guest"), "d"))
+	host.send(cmd(protocol.CommandActionPlay, 1, nil))
+	guest.expect(protocol.TypeState, nil)
+	guest.send(chat("c1", "still here"))
+	if m := host.nextChat(); m.Text != "still here" {
+		t.Fatalf("chat = %+v", m)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("join, command and chat took %v with the broker down", d)
 	}
 }
