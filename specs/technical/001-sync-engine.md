@@ -78,7 +78,7 @@ The engine is constructed with its collaborators injected:
 | `player` | `PlayerPort` |
 | `clockSync` | `serverNow()`, single-sample re-sync (§4) |
 | `send(msg)` | Outbound `STATUS` and `CMD` messages |
-| `resolveSource(contentId)` | `Promise<playbackUrl>`. Integration resolves it (snapshot `content`, catalog lookup); the engine never builds URLs |
+| `resolveSource(contentId)` | `Promise<playbackUrl>`. Integration resolves it with `GET /v1/content/{id}/playback` (`003-party-service.md` §9d), once per viewer, again on reconnect; the engine never builds URLs |
 | `baseMaxHeight` | Rendition cap: `720` for participants, `null` for the host (product spec §7) |
 
 The engine receives server messages through method calls; it owns no

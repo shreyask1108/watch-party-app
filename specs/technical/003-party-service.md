@@ -22,6 +22,9 @@ content validation, feedback, and party finalization. Owns Postgres.
   production-shaped; only issuance is mocked
 - **Email is held only by the mock identity adapter**, never by party-service
   tables
+- The mock adapter persists accounts in Postgres, in its own `identity_mock`
+  schema (§8a), so registrations survive restarts. Party tables never join to
+  it; party code reaches it only through `IdentityPort`
 - The identity record also carries `region` (ISO 3166-1 alpha-2) and `age`,
   used for content region and age checks (§3, §5, §6). Party service reads
   them through `IdentityPort` at check time and **never stores them**. Mock
@@ -40,6 +43,7 @@ content validation, feedback, and party finalization. Owns Postgres.
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/v1/catalog?cursor=` | Party-eligible titles for the lobby picker (§9c) |
+| `GET` | `/v1/content/{id}/playback` | The caller's own playback URL (§9d) |
 | `POST` | `/v1/parties` | Create (subscriber only) |
 | `POST` | `/v1/parties/{id}/join` | Claim seat, get WS ticket |
 | `POST` | `/v1/parties/{id}/invite/rotate` | Host: revoke and regenerate link |
@@ -83,8 +87,8 @@ Steps, in order:
 8. **Postgres transaction:** insert `parties` row
 9. **After commit**, seed Redis (`000-architecture.md` §6):
    `state` with `status = READY` if content else `LOBBY`, `seq = 0`,
-   `host_user_id`, `capacity`, `duration_ms`; `invite:{token}`;
-   empty members
+   `host_user_id`, `capacity`, `duration_ms`, `content` (metadata JSON, or
+   `""`), `peak_participants = 0`; `invite:{token}`; empty members
 10. Replace the marker with the response at `idem:{key}` (24h)
 11. Kafka `party_created`
 12. `201`:
@@ -132,13 +136,17 @@ prompt, and never appears in `Participant` or any broadcast.
 5. **Atomic seat claim** — `claim_seat.lua` (§5.2)
 6. Insert `participants` row; if it already exists (a rejoin), clear
    `left_at`
-7. Issue ticket: random 128-bit, `SET wsticket:{t} "{pid}:{uid}:{device}" EX 60`
+7. Issue ticket: random 128-bit,
+   `SET wsticket:{t} '{"pid","userId","deviceId","displayName"}' EX 60`.
+   `displayName` comes from `IdentityPort`; realtime stores it on the
+   participant's profile and never calls identity itself
 8. Kafka `participant_joined { inviteToken, isSubscriber, rejoin }`
 9. `200 { "wsUrl": "wss://…/ws", "ticket": "…" }`
 
 ### 5.1 Rehydration
 If `party:{pid}:state` is missing but Postgres has an active party, rebuild
-state from the row (`status = LOBBY|READY`, `seq = 0`) before claiming.
+state from the row (`status = LOBBY|READY`, `seq = 0`, `content` from the
+catalog) before claiming. `peak_participants` restarts at 0.
 Guarded with `SET rehydrate:{pid} NX PX 5000`.
 
 ### 5.2 `claim_seat.lua`
@@ -156,8 +164,13 @@ if member exists:
   return OK
 if HLEN members >= capacity: return PARTY_FULL
 HSET members user_id "{device}|JOINING|{label}"
+HSET state peak_participants max(peak_participants, HLEN members)
 return OK
 ```
+
+The peak is raised here, where seats are added, not on WebSocket connect: a
+reconnect isn't a new participant, and a seat claimed but never connected
+still counted toward capacity.
 
 Members values are `device_id|status|label` (`000-architecture.md` §6);
 `label` may be empty. Seats are keyed on `user_id`. Rejoin, hand-off, and
@@ -182,8 +195,9 @@ Targeted publishes use the channel envelope in `002-realtime-service.md` §4.
 
 Re-checks at selection time, since content can be chosen after creation:
 host still subscribed, title exists, VOD, `partyEnabled`, host region and
-age. Returns `{ ok, content: Content }` (shape in `002-realtime-service.md` §1.3)
-or `{ ok: false, reason }`, where `reason` is a content error code from §11.
+age. Returns `{ ok, content: Content }` (metadata only, shape in
+`002-realtime-service.md` §1.3; no playback URL) or `{ ok: false, reason }`,
+where `reason` is a content error code from §11.
 
 On success, also writes `content_id` to the `parties` row (and `status =
 READY` if it was `LOBBY`), so Postgres never keeps a stale title after
@@ -203,6 +217,9 @@ One transaction:
   `end_reason`, `peak_participants`
 - `participants`: `watched_ms` for each listed user; `left_at = now()` where
   still null
+
+`participants` may be empty (until watch time is tracked); `left_at` is still
+set for every row where it is null, so no row is left open.
 
 Idempotent: a second call for an ended party changes nothing and returns
 `204`. Unknown party → `404 NOT_FOUND`.
@@ -263,6 +280,27 @@ Migrations: Flyway, `apps/party/src/main/resources/db/migration/`.
 **No PII columns.** `user_id` is pseudonymous; display names and email come
 from `IdentityPort` at read time.
 
+## 8a. Mock identity schema
+
+Owned by the mock identity adapter, standing in for the identity service's
+own database. Flyway creates it alongside the party schema for convenience;
+nothing in the party schema references it.
+
+```sql
+CREATE SCHEMA identity_mock;
+CREATE TABLE identity_mock.users (
+  user_id       TEXT PRIMARY KEY,
+  email         TEXT NOT NULL UNIQUE,   -- normalized: trimmed, lower-case
+  display_name  TEXT NOT NULL,
+  role          TEXT NOT NULL CHECK (role IN ('USER', 'ADMIN')),
+  region        TEXT NOT NULL,
+  age           SMALLINT NOT NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+```
+
+Seed users from `users.json` are upserted at startup.
+
 ## 9. Invite rotation
 
 `POST /v1/parties/{id}/invite/rotate` — host only.
@@ -301,7 +339,9 @@ Requires adding `peak_participants SMALLINT` to `parties`, written by
 `DELETE /v1/parties/{id}/participants/me` → `204`
 
 1. Caller is host → `409 HOST_CANNOT_LEAVE` (host ends the party instead)
-2. `release_seat.lua`: `HDEL members user_id`; `ZREM seat:reconnect pid:user_id`
+2. `release_seat.lua` (party keys only): `HDEL members user_id`; set
+   `ready = false` on the user's profile, keeping `muted`. Then, as a separate
+   command, `ZREM seat:reconnect pid:user_id` (`000-architecture.md` §6)
 3. Publish `PRESENCE LEFT` and a targeted `FORCE_DISCONNECT { reason: LEFT }`
    to any open socket for that user (envelope: `002-realtime-service.md` §4).
    The party service does not know `muted` or `ready`, so the `LEFT`
@@ -333,6 +373,25 @@ you're not in (or an unknown party) returns `204`. The WebSocket
 - No `playbackUrl`: in production that is a signed, party-scoped URL, issued
   only through content selection (§6)
 
+## 9d. Playback URL
+
+`GET /v1/content/{id}/playback`
+
+```json
+{ "playbackUrl": "https://…/master.m3u8", "expiresAt": "2026-12-05T11:00:00Z" }
+```
+
+- Each viewer fetches their own URL. In production it is signed per user and
+  short-lived, so it is never stored in shared state or broadcast
+  (`002-realtime-service.md` §1.3). The client's `resolveSource` calls this
+- Caller must have an open seat (`participants.left_at IS NULL`) in a party
+  that is not ended and whose `content_id` is `{id}` → else
+  `403 NOT_PARTICIPANT`, which also covers an unknown `{id}`
+- Region and age checks against the caller → `403 REGION_RESTRICTED` /
+  `403 AGE_RESTRICTED`
+- URL and expiry come from `PlaybackPort` (`000-architecture.md` §9). The mock
+  returns the catalog's `playbackUrl` with `expiresAt = now + 1h`
+
 ## 10. Mock adapters
 
 `adapters/mock/` — shared seed data, loaded by both services where needed.
@@ -359,9 +418,9 @@ contract: clients switch on `code`, never on HTTP status or message text.
 | `SUBSCRIPTION_REQUIRED` | 403 | Create: caller is not a subscriber. Also a validate `reason` |
 | `INVALID_INVITE` | 403 | Join: token unknown, revoked, or for another party |
 | `NOT_HOST` | 403 | Rotate: caller is not the host |
-| `NOT_PARTICIPANT` | 403 | Feedback: caller never joined the party |
-| `REGION_RESTRICTED` | 422 create, 403 join | Title not available in the caller's region. Also a validate `reason` |
-| `AGE_RESTRICTED` | 422 create, 403 join | Caller below the title's `minAge`. Also a validate `reason` |
+| `NOT_PARTICIPANT` | 403 | Feedback: caller never joined the party. Playback: no open seat in a live party showing that title |
+| `REGION_RESTRICTED` | 422 create, 403 join and playback | Title not available in the caller's region. Also a validate `reason` |
+| `AGE_RESTRICTED` | 422 create, 403 join and playback | Caller below the title's `minAge`. Also a validate `reason` |
 | `NOT_FOUND` | 404 | Preview: unknown or revoked token (generic message). Unknown party on rotate, feedback, validate, finalize |
 | `ACCOUNT_NOT_FOUND` | 404 | Mock login: no account for that email |
 | `ACCOUNT_EXISTS` | 409 | Mock register: email already registered |
@@ -410,3 +469,8 @@ contract: clients switch on `code`, never on HTTP status or message text.
 | leave | participant leaves full party → seat freed → new user admitted (AC-17) |
 | host leave | `409 HOST_CANNOT_LEAVE` |
 | admin cannot participate | admin token on create or join → `403 ADMIN_ACCOUNT` |
+| peak participants | 3 joins + 1 leave + 1 rejoin → `peak_participants = 3` |
+| ticket payload | ticket JSON carries `displayName` from identity |
+| playback URL | member of a party showing the title → URL; non-member, other title, or left → `403 NOT_PARTICIPANT` |
+| leave keeps mute | leave resets profile `ready`, keeps `muted` |
+| identity persisted | register, restart the adapter, login succeeds |

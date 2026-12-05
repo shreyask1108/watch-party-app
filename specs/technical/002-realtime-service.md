@@ -68,7 +68,6 @@ Content {
   title:       string
   durationMs:  number
   posterUrl:   string
-  playbackUrl: string
 }
 
 ReactionId = 'heart' | 'laugh' | 'wow' | 'sad' | 'angry' | 'fire' | 'clap' | 'party'
@@ -87,12 +86,21 @@ ReactionId = 'heart' | 'laugh' | 'wow' | 'sad' | 'angry' | 'fire' | 'clap' | 'pa
   "N of M ready" from this field
 - `presence` is `CONNECTED` in normal playback; `BUFFERING` while the
   participant's player is stalled; `RECONNECTING` during the 60s seat hold
+- Storage: `presence` comes from the member status in `party:{pid}:members`;
+  `displayName`, `muted`, and `ready` from `party:{pid}:profiles`
+  (`000-architecture.md` §6). `displayName` arrives in the WebSocket ticket
+  (§2); realtime never calls the identity service. A profile survives leave:
+  `release_seat.lua` resets only `ready`, so `muted` holds across rejoin and a
+  muted user can't unmute themselves by rejoining
 
 **Content**
 - `null` while the party is in `LOBBY`
-- Named `playbackUrl`, not `hlsUrl`: in production this is a signed,
-  short-lived URL from the playback service, so the name must not assume a
-  format or permanence. The client must tolerate it changing on reconnect
+- Metadata only. Stored in the state hash as `content` (`000-architecture.md`
+  §5.1) and written on create, rehydration, and `SELECT_CONTENT`
+- **No playback URL.** In production that URL is signed per user and
+  short-lived, so it never goes into shared state or a broadcast. Each viewer
+  fetches its own from the party service, `GET /v1/content/{id}/playback`
+  (`003-party-service.md` §9d), and refetches on reconnect
 
 **ReactionId**
 - Reactions travel as these string IDs, never as emoji characters. The same
@@ -119,12 +127,15 @@ ReactionId = 'heart' | 'laugh' | 'wow' | 'sad' | 'angry' | 'fire' | 'clap' | 'pa
 
 1. Client connects: `wss://…/ws?ticket={ticket}`
 2. Node `GETDEL wsticket:{ticket}` — single-use. Missing → close `4401`
-3. Decode `pid:user_id:device_id`
+3. Decode the JSON `{pid, userId, deviceId, displayName}`
 4. Check `party:{pid}:members[user_id]`:
    - absent → close `4403` (didn't go through join)
    - present with different `device_id` → close `4409` (hand-off not confirmed)
-5. Set member status `CONNECTED`; remove from `seat:reconnect` if present;
-   delete `expected_reconnect:{user_id}` from state (hand-off complete)
+5. In one Lua script on party keys: set member status `CONNECTED`; write the
+   profile's `displayName` (creating `{muted: false, ready: false}` if absent);
+   delete `expected_reconnect:{user_id}` from state (hand-off complete). Then,
+   outside the script, remove from `seat:reconnect` if present
+   (`000-architecture.md` §6, "Lua and timer sets")
 6. If `user_id == host_user_id` and `host_absent_since` set → run host-return (§7.3)
 7. Subscribe node to channel `party:{pid}` if this is the node's first local
    member of that party
@@ -173,14 +184,16 @@ On every transition into `PLAYING`:
 end_at = anchor_at + (duration_ms − position_ms)
 ZADD content:ends end_at pid
 ```
-On PAUSE/SEEK/END: `ZREM` or re-score. Sweeper (§8) transitions to
+On PAUSE/SEEK/END: `ZREM` or re-score. These run outside `apply_cmd.lua`:
+`ZADD` before the script, `ZREM` after it (`000-architecture.md` §6). Sweeper (§8) transitions to
 `CONTENT_ENDED` when `end_at` passes and status is still `PLAYING`.
 
 ### 3.5 SELECT_CONTENT
 1. Host check; status in `LOBBY | READY | CONTENT_ENDED`
 2. Party service validates entitlement + `party_enabled` (internal call)
-3. Set `content_id`, `duration_ms`, `position_ms = 0`, `status = READY`, `seq++`
-4. Set `ready = false` on every member
+3. Set `content_id`, `duration_ms`, `content` (metadata from the validate
+   response), `position_ms = 0`, `status = READY`, `seq++`
+4. Set `ready = false` on every member's profile (same script as step 3)
 5. Publish `STATE`, then one `PRESENCE UPDATED` per member
 
 ### 3.6 END_PARTY
@@ -218,7 +231,7 @@ The party service publishes on this channel for hand-off and leave
 2. Rate limit: token bucket, 5 per 10s per user
 3. Length ≤ 200 **code points** after trimming; strip control characters
 4. `SET chat:dedup:{pid}:{clientMsgId} 1 NX EX 300` — exists → drop silently
-5. Stamp `msgId` (Snowflake), `serverTs`, `displayName` (identity cache)
+5. Stamp `msgId` (Snowflake), `serverTs`, `displayName` (from `profiles`)
 6. `RPUSH party:{pid}:chat`, `LTRIM -1000 -1`
 7. `PUBLISH`
 8. Kafka: `chat_sent { pid, userId, ts }` — **metadata only, never text**
@@ -249,8 +262,8 @@ service over HTTP, `LRANGE` backwards. Members only.
 
 ### 7.2 Participant disconnect
 ```
+ZADD seat:reconnect (now + 60000) "{pid}:{user_id}"     -- before, outside Lua
 members[user_id].status = RECONNECTING
-ZADD seat:reconnect (now + 60000) "{pid}:{user_id}"
 PUBLISH PRESENCE RECONNECTING
 ```
 Reconnect within 60s → removed from the set, seat kept. Expiry → seat
@@ -265,10 +278,10 @@ Unless the disconnect is a confirmed hand-off (`expected_reconnect:{user_id}`
 in state holds a deadline that has not passed; set by the join path):
 
 ```
+ZADD grace:deadlines grace_deadline pid                 -- before, outside Lua
 host_absent_since = now
 position_at_host_disconnect = derive(state, now)
 grace_deadline = now + 300000
-ZADD grace:deadlines grace_deadline pid
 seq++ ; PUBLISH HOST_ABSENT { graceDeadline, positionAtHostDisconnect }
 ```
 
@@ -277,9 +290,9 @@ Clients render the countdown locally from `graceDeadline`.
 
 **Host return** (connect with `user_id == host_user_id`):
 ```
-ZREM grace:deadlines pid
 clear host_absent_since, grace_deadline
 seq++ ; PUBLISH HOST_RETURNED
+ZREM grace:deadlines pid                                -- after, outside Lua
 ```
 `position_at_host_disconnect` is retained and included in the host's
 snapshot so the UI can offer "jump back to where you left off".
@@ -300,19 +313,21 @@ One goroutine per sweeper, every 5s, on all nodes, each run guarded by
 | `idle` | `idle:deadlines` | End `IDLE` if no activity for 15 min in `CONTENT_ENDED`, or 10 min with zero members |
 
 Re-checks inside the Lua script resolve the host-returns-at-4:59 race: both
-operations serialize on the same slot.
+operations serialize on the same slot. The sweeper's Lua touches only party
+keys; it `ZREM`s the timer entry afterwards, as a separate command, whether or
+not the re-check passed (`000-architecture.md` §6).
 
 Sweeper lag (`now − oldest overdue score`) is exported as a metric; alert at
 10s.
 
 ## 9. Ending a party
 
-Lua `end_party.lua`: status → `ENDED`, `seq++`, remove from all timer sets.
-Then:
+Lua `end_party.lua`: status → `ENDED`, `seq++` (party keys only). Then
+`ZREM` the party from all timer sets, as separate commands, and:
 1. `PUBLISH PARTY_ENDED { reason }`
 2. Keep sockets open 10s (feedback may be submitted), then close `1000`
 3. Call party service `POST /internal/parties/{id}/finalize` with per-user
-   `watched_ms`
+   `watched_ms` and `peakParticipants` from the state's `peak_participants`
 4. Kafka `party_ended { reason }`
 5. Leave Redis keys to TTL (shortened to 1h)
 
