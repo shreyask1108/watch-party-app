@@ -78,7 +78,9 @@ ReactionId = 'heart' | 'laugh' | 'wow' | 'sad' | 'angry' | 'fire' | 'clap' | 'pa
 - Contains no email, no subscription status, no device information. Other
   participants must not learn who pays or what device anyone uses
 - `PRESENCE` always carries the **whole** `Participant`, not a delta — same
-  principle as `STATE`: any single message is enough to be correct
+  principle as `STATE`: any single message is enough to be correct. For
+  `LEFT`, receivers use only `userId` (the party service publishes `LEFT` on
+  REST leave without knowing `muted` or `ready`)
 - `ready` is reset to `false` for everyone on `SELECT_CONTENT`. A client sets
   it by sending `STATUS READY` once it has buffered enough of the new content
   to start (`001-sync-engine.md` §8). The host's lobby shows
@@ -121,7 +123,8 @@ ReactionId = 'heart' | 'laugh' | 'wow' | 'sad' | 'angry' | 'fire' | 'clap' | 'pa
 4. Check `party:{pid}:members[user_id]`:
    - absent → close `4403` (didn't go through join)
    - present with different `device_id` → close `4409` (hand-off not confirmed)
-5. Set member status `CONNECTED`; remove from `seat:reconnect` if present
+5. Set member status `CONNECTED`; remove from `seat:reconnect` if present;
+   delete `expected_reconnect:{user_id}` from state (hand-off complete)
 6. If `user_id == host_user_id` and `host_absent_since` set → run host-return (§7.3)
 7. Subscribe node to channel `party:{pid}` if this is the node's first local
    member of that party
@@ -194,6 +197,21 @@ Host check → end party with `reason = HOST_ENDED` (§9).
 - Every 10s, each party's state is republished (safety net for dropped
   messages). Elected by `SET party:{pid}:rebroadcast NX PX 10000`
 
+### Channel envelope
+Every payload published on `party:{pid}`, by any service, is:
+
+```json
+{ "target": { "userId": "u_ravi", "deviceId": "d-123" }, "message": { "type": "FORCE_DISCONNECT", "reason": "HANDOFF" } }
+```
+
+- `message` is a server → client message (§1.2), delivered unchanged
+- `target` absent → deliver to every local socket in the party
+- `target.userId` only → every local socket of that user
+- `target.userId` + `target.deviceId` → only that device's socket
+
+The party service publishes on this channel for hand-off and leave
+(`003-party-service.md` §5.2, §9b).
+
 ## 5. Chat
 
 1. Muted → `ERROR MUTED`
@@ -243,8 +261,8 @@ script the REST leave endpoint uses (`003-party-service.md` §9b). Host
 sending `LEAVE` → `ERROR INVALID_COMMAND`.
 
 ### 7.3 Host disconnect
-Unless the disconnect is a confirmed hand-off (`expected_reconnect` flag
-set by the join path):
+Unless the disconnect is a confirmed hand-off (`expected_reconnect:{user_id}`
+in state holds a deadline that has not passed; set by the join path):
 
 ```
 host_absent_since = now
@@ -302,11 +320,13 @@ Reasons: `HOST_ENDED`, `HOST_TIMEOUT`, `IDLE`, `ABANDONED`.
 
 ## 10. Hand-off
 
-Join path (party service) sets `members[user_id] = new_device|HANDOFF_PENDING`
-and `expected_reconnect = 1`, then publishes a targeted
-`FORCE_DISCONNECT { HANDOFF }` for the old device. The old socket closes
-without triggering host-absence or seat-hold. The new device connects with
-its ticket.
+Join path (party service) sets `members[user_id] = new_device|HANDOFF_PENDING|label`
+and `expected_reconnect:{user_id} = now + 60000` (a deadline), then publishes
+a targeted `FORCE_DISCONNECT { HANDOFF }` for the old device. The old socket
+closes without triggering host-absence or seat-hold. The new device connects
+with its ticket, and the node deletes `expected_reconnect:{user_id}`. An
+expired deadline counts as absent, so a later genuine disconnect still gets
+the seat hold or host grace.
 
 ## 11. Operations
 
