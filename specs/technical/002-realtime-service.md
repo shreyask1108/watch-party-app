@@ -1,0 +1,299 @@
+# 002 — Realtime Service
+
+**Status:** Draft
+**Implements:** product spec FR-3 (connection), FR-4, FR-6, FR-7, FR-8, FR-10;
+AC-1, AC-4–AC-8, AC-13–AC-15
+**Location:** `apps/realtime/` (Go)
+
+Holds WebSocket connections, validates and applies commands, fans out state,
+chat, and presence, and runs the timer sweepers. **Holds no party state in
+memory** beyond the set of local connections.
+
+---
+
+## 1. Protocol
+
+Source of truth: `packages/protocol/`. JSON over WebSocket. Every message has
+a `type`. Go and TypeScript types are generated from or checked against the
+same schema.
+
+### 1.1 Client → server
+
+| type | Fields | Who |
+|---|---|---|
+| `PING` | `t1` | any |
+| `HEARTBEAT` | `positionMs`, `state: PLAYING\|PAUSED\|BUFFERING`, `bufferAheadMs` | any |
+| `STATUS` | `state: BUFFERING\|PLAYING` | any |
+| `CMD` | `action: PLAY\|PAUSE\|SEEK`, `positionMs?`, `clientSeq` | **host** |
+| `SELECT_CONTENT` | `contentId` | **host** |
+| `END_PARTY` | — | **host** |
+| `MUTE` / `KICK` | `userId` | **host** |
+| `CHAT` | `clientMsgId`, `text` | any (not muted) |
+| `REACTION` | `emoji` | any |
+| `LEAVE` | — | any |
+
+### 1.2 Server → client
+
+| type | Fields | When |
+|---|---|---|
+| `SNAPSHOT` | `state`, `participants`, `chat[≤50]`, `serverTime`, `you: {userId, isHost}`, `content` | On connect |
+| `PONG` | `t1`, `serverTime` | Reply to PING |
+| `STATE` | full `PartyState` incl. `seq` | Any state change; every 10s per party |
+| `CHAT` | `msgId`, `clientMsgId`, `userId`, `displayName`, `text`, `serverTs` | New message |
+| `REACTIONS` | `counts: {emoji: n}`, `windowMs` | Batched, every ≤400ms |
+| `PRESENCE` | `userId`, `event: JOINED\|LEFT\|RECONNECTING\|BUFFERING\|PLAYING` | Presence change |
+| `HOST_ABSENT` | `graceDeadline`, `positionAtHostDisconnect` | Grace starts |
+| `HOST_RETURNED` | — | Grace cancelled |
+| `PARTY_ENDED` | `reason` | Terminal |
+| `FORCE_DISCONNECT` | `reason: HANDOFF\|KICKED` | Targeted |
+| `RECONNECT_HINT` | `afterMs` | Before graceful drain |
+| `ERROR` | `code`, `message`, `ref?` | Rejections |
+
+`PartyState` as defined in `000-architecture.md` §5.1, plus `durationMs`.
+
+### 1.3 Error codes
+`NOT_HOST`, `RATE_LIMITED`, `MUTED`, `INVALID_STATE`, `INVALID_COMMAND`,
+`MESSAGE_TOO_LONG`, `PARTY_ENDED`, `UNAVAILABLE` (Redis unreachable; retry).
+
+## 2. Connection lifecycle
+
+1. Client connects: `wss://…/ws?ticket={ticket}`
+2. Node `GETDEL wsticket:{ticket}` — single-use. Missing → close `4401`
+3. Decode `pid:user_id:device_id`
+4. Check `party:{pid}:members[user_id]`:
+   - absent → close `4403` (didn't go through join)
+   - present with different `device_id` → close `4409` (hand-off not confirmed)
+5. Set member status `CONNECTED`; remove from `seat:reconnect` if present
+6. If `user_id == host_user_id` and `host_absent_since` set → run host-return (§7.3)
+7. Subscribe node to channel `party:{pid}` if this is the node's first local
+   member of that party
+8. Send `SNAPSHOT`
+9. Publish `PRESENCE JOINED`
+
+Same `user_id` + same `device_id` already connected on this or another node
+(second tab) → new connection replaces old silently; old receives
+`FORCE_DISCONNECT { reason: HANDOFF }`.
+
+## 3. Commands
+
+### 3.1 Authorization
+Every host-only message is checked against `host_user_id` **on every
+message**. Never cached client-side, never inferred from UI. Rejection →
+`ERROR NOT_HOST`, logged with user and party.
+
+### 3.2 Rate limit
+Host commands: 5/s per party. Excess → `ERROR RATE_LIMITED`.
+
+### 3.3 Apply (Lua, atomic)
+
+`apply_cmd.lua` on `party:{pid}:state`:
+
+```
+now = redis TIME (ms)
+if status not in (PLAYING, PAUSED, READY, CONTENT_ENDED-for-SEEK): INVALID_STATE
+current = derive(position_ms, anchor_at, status, now)
+PAUSE: position_ms = current; status = PAUSED
+PLAY:  position_ms = current; status = PLAYING
+SEEK:  position_ms = clamp(arg, 0, duration_ms); status unchanged
+       (SEEK from CONTENT_ENDED → status PAUSED)
+anchor_at = now
+seq = seq + 1
+return full state
+```
+
+**`TIME` from Redis, not the node clock.** All nodes share one clock source
+for anchors and deadlines.
+
+Then: `PUBLISH party:{pid} STATE`, emit `playback_command` to Kafka.
+
+### 3.4 Content end detection
+On every transition into `PLAYING`:
+```
+end_at = anchor_at + (duration_ms − position_ms)
+ZADD content:ends end_at pid
+```
+On PAUSE/SEEK/END: `ZREM` or re-score. Sweeper (§8) transitions to
+`CONTENT_ENDED` when `end_at` passes and status is still `PLAYING`.
+
+### 3.5 SELECT_CONTENT
+1. Host check; status in `LOBBY | READY | CONTENT_ENDED`
+2. Party service validates entitlement + `party_enabled` (internal call)
+3. Set `content_id`, `duration_ms`, `position_ms = 0`, `status = READY`, `seq++`
+4. Publish `STATE`
+
+### 3.6 END_PARTY
+Host check → end party with `reason = HOST_ENDED` (§9).
+
+## 4. Fan-out
+
+- Each node subscribes to `party:{pid}` for parties with ≥1 local member,
+  unsubscribes when the last local member leaves
+- On message: deliver to every local socket in that party
+- Per-socket send queue, bounded (256). Overflow → close the slow socket
+  with `4408`; the client reconnects and receives a snapshot. One slow
+  client must never block the node's fan-out loop
+- Every 10s, each party's state is republished (safety net for dropped
+  messages). Elected by `SET party:{pid}:rebroadcast NX PX 10000`
+
+## 5. Chat
+
+1. Muted → `ERROR MUTED`
+2. Rate limit: token bucket, 5 per 10s per user
+3. Length ≤ 200 **code points** after trimming; strip control characters
+4. `SET chat:dedup:{pid}:{clientMsgId} 1 NX EX 300` — exists → drop silently
+5. Stamp `msgId` (Snowflake), `serverTs`, `displayName` (identity cache)
+6. `RPUSH party:{pid}:chat`, `LTRIM -1000 -1`
+7. `PUBLISH`
+8. Kafka: `chat_sent { pid, userId, ts }` — **metadata only, never text**
+
+Ordering: all keys of one party share a slot, so one Redis node assigns order
+and its pub/sub delivers FIFO to every subscriber. All clients see identical
+order (AC-5).
+
+### Load more
+`GET /v1/parties/{id}/chat?before={msgId}&limit=50` — served by the realtime
+service over HTTP, `LRANGE` backwards. Members only.
+
+## 6. Reactions
+
+- Not persisted
+- Each node accumulates per party in a 400ms window: `{emoji → count}`
+- At window close, publish one `REACTIONS` frame
+- Allowed emoji: fixed set of 8; others rejected
+- Per-user limit: 10/s
+
+## 7. Presence and host absence
+
+### 7.1 Liveness
+- Client heartbeat every 5s
+- **3 missed heartbeats (15s)** or socket close → disconnected
+- Heartbeats update `watched_ms` accumulation (see `004-analytics.md`)
+
+### 7.2 Participant disconnect
+```
+members[user_id].status = RECONNECTING
+ZADD seat:reconnect (now + 60000) "{pid}:{user_id}"
+PUBLISH PRESENCE RECONNECTING
+```
+Reconnect within 60s → removed from the set, seat kept. Expiry → seat
+released, `PRESENCE LEFT`.
+
+Explicit `LEAVE` → release immediately.
+
+### 7.3 Host disconnect
+Unless the disconnect is a confirmed hand-off (`expected_reconnect` flag
+set by the join path):
+
+```
+host_absent_since = now
+position_at_host_disconnect = derive(state, now)
+grace_deadline = now + 300000
+ZADD grace:deadlines grace_deadline pid
+seq++ ; PUBLISH HOST_ABSENT { graceDeadline, positionAtHostDisconnect }
+```
+
+**Playback continues.** Commands are impossible (no host connected).
+Clients render the countdown locally from `graceDeadline`.
+
+**Host return** (connect with `user_id == host_user_id`):
+```
+ZREM grace:deadlines pid
+clear host_absent_since, grace_deadline
+seq++ ; PUBLISH HOST_RETURNED
+```
+`position_at_host_disconnect` is retained and included in the host's
+snapshot so the UI can offer "jump back to where you left off".
+
+**Flap cap:** more than 3 host-absent episodes within 10 minutes → the next
+absence's grace is 60s instead of 300s.
+
+## 8. Sweepers
+
+One goroutine per sweeper, every 5s, on all nodes, each run guarded by
+`SET sweeper:{name}:lock NX PX 4000`.
+
+| Sweeper | Reads | Action per overdue item |
+|---|---|---|
+| `grace` | `grace:deadlines` | Lua: **re-check `host_absent_since` still set**, then end party `HOST_TIMEOUT` |
+| `seats` | `seat:reconnect` | Lua: re-check status still `RECONNECTING`, then release seat |
+| `content` | `content:ends` | Lua: re-check status `PLAYING` and derived position ≥ duration, then `CONTENT_ENDED` |
+| `idle` | `idle:deadlines` | End `IDLE` if no activity for 15 min in `CONTENT_ENDED`, or 10 min with zero members |
+
+Re-checks inside the Lua script resolve the host-returns-at-4:59 race: both
+operations serialize on the same slot.
+
+Sweeper lag (`now − oldest overdue score`) is exported as a metric; alert at
+10s.
+
+## 9. Ending a party
+
+Lua `end_party.lua`: status → `ENDED`, `seq++`, remove from all timer sets.
+Then:
+1. `PUBLISH PARTY_ENDED { reason }`
+2. Keep sockets open 10s (feedback may be submitted), then close `1000`
+3. Call party service `POST /internal/parties/{id}/finalize` with per-user
+   `watched_ms`
+4. Kafka `party_ended { reason }`
+5. Leave Redis keys to TTL (shortened to 1h)
+
+Reasons: `HOST_ENDED`, `HOST_TIMEOUT`, `IDLE`, `ABANDONED`.
+
+## 10. Hand-off
+
+Join path (party service) sets `members[user_id] = new_device|HANDOFF_PENDING`
+and `expected_reconnect = 1`, then publishes a targeted
+`FORCE_DISCONNECT { HANDOFF }` for the old device. The old socket closes
+without triggering host-absence or seat-hold. The new device connects with
+its ticket.
+
+## 11. Operations
+
+### Graceful drain (SIGTERM)
+1. Fail `/readyz` → ALB stops routing new connections
+2. Send each local socket `RECONNECT_HINT { afterMs: rand(0, 30000) }`
+3. Wait up to 35s, then close remaining with `1012`
+4. Release sweeper locks; exit
+
+Disconnects caused by drain must **not** start host grace or seat hold:
+the node marks them `drain` before closing.
+
+### Redis unavailable
+Commands and chat → `ERROR UNAVAILABLE`. Existing sockets stay open.
+Clients keep playing on their last anchor.
+
+### Endpoints
+`/healthz` (process alive), `/readyz` (Redis reachable, not draining),
+`/metrics` (Prometheus).
+
+### Metrics
+Connections, messages in/out by type, fan-out latency, send-queue
+overflows, sweeper lag, reported drift p50/p99 (from heartbeats).
+
+## 12. Test plan
+
+### Integration (Testcontainers Redis)
+| Test | Asserts |
+|---|---|
+| ticket single-use | second connect with same ticket → 4401 |
+| non-host CMD | rejected with `NOT_HOST`, state unchanged (AC-6) |
+| command fan-out across nodes | two node instances; command on A reaches client on B |
+| seq monotonic | 50 concurrent commands → strictly increasing seq, no gaps lost |
+| chat order | 3 clients across 2 nodes see identical order (AC-5) |
+| chat dedup | same `clientMsgId` twice → one message |
+| grace expiry | host disconnect → `HOST_ABSENT` → 300s (fake time) → `PARTY_ENDED HOST_TIMEOUT` |
+| grace race | host reconnect at deadline − 1ms with sweeper running → party survives |
+| double sweeper | two sweepers, one party → ended exactly once |
+| seat hold | participant drop, reconnect at 59s → same seat; at 61s → seat released |
+| content end | play to duration → `CONTENT_ENDED`, chat still accepted (AC-14) |
+| hand-off | second device confirmed → old gets `FORCE_DISCONNECT`, member count unchanged (AC-13) |
+| node restart | kill node; clients reconnect elsewhere; state intact (AC-15) |
+| slow consumer | blocked socket → closed 4408, others unaffected |
+
+### E2E (Playwright, `tests/e2e/`)
+| Test | Asserts |
+|---|---|
+| AC-1 sync | 5 contexts, 10 min with 3 pauses + 2 seeks, sampled spread ≤500ms |
+| AC-2 late join | 5th context joins at 15:00; within 500ms |
+| AC-3 buffering | throttle one context to stall 20s; resumes at party position |
+| AC-4 chat latency | send → visible in all contexts, p95 ≤500ms |
+| AC-7/AC-8 host absence | close host; countdown shown; video keeps advancing; reopen → controls back |
