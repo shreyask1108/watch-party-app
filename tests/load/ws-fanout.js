@@ -37,6 +37,7 @@ const stateMsgs = new Counter('state_msgs_received');
 const chatMsgs = new Counter('chat_msgs_received');
 const opened = new Counter('ws_opened');
 const failed = new Counter('ws_failed');
+const closedEarly = new Counter('ws_closed_early');
 const errors = new Counter('server_errors');
 const rssPeak = new Gauge('realtime_rss_peak_bytes');
 const heapPeak = new Gauge('realtime_heap_inuse_peak_bytes');
@@ -62,7 +63,7 @@ export const options = {
   },
   summaryTrendStats: ['med', 'p(95)', 'p(99)', 'max'],
   // A report, not a gate (plan 010): the only threshold is that every socket opened.
-  thresholds: { ws_failed: ['count==0'] },
+  thresholds: { ws_failed: ['count==0'], ws_closed_early: ['count==0'] },
 };
 
 function scrape() {
@@ -119,34 +120,38 @@ function connect(member, endAt) {
   const timers = [];
   let clientSeq = 0;
   let playing = false;
+  let closing = false;
+  // A timer can fire after the socket closed (server close, or teardown).
+  const send = (msg) => {
+    if (ws.readyState === 1) ws.send(JSON.stringify(msg));
+  };
+  const every = (ms, fn) => {
+    if (!closing) timers.push(setInterval(fn, ms));
+  };
 
   ws.onopen = () => {
     opened.add(1);
-    timers.push(
-      setInterval(() => {
-        ws.send(JSON.stringify({ type: 'HEARTBEAT', positionMs: 0, state: 'PLAYING', bufferAheadMs: 10000 }));
-      }, HEARTBEAT_MS),
-    );
+    every(HEARTBEAT_MS, () => send({ type: 'HEARTBEAT', positionMs: 0, state: 'PLAYING', bufferAheadMs: 10000 }));
     // Spread each party's traffic across the interval rather than in lockstep.
     const jitter = Math.random();
     setTimeout(() => {
-      timers.push(
-        setInterval(() => {
-          ws.send(JSON.stringify({ type: 'CHAT', clientMsgId: `k6-${member.userId}-${Date.now()}`, text: `t=${Date.now()}` }));
-        }, CHAT_EVERY_MS),
+      every(CHAT_EVERY_MS, () =>
+        send({ type: 'CHAT', clientMsgId: `k6-${member.userId}-${Date.now()}`, text: `t=${Date.now()}` }),
       );
     }, jitter * CHAT_EVERY_MS);
     if (member.host) {
       setTimeout(() => {
-        timers.push(
-          setInterval(() => {
-            playing = !playing;
-            ws.send(JSON.stringify({ type: 'CMD', action: playing ? 'PLAY' : 'PAUSE', clientSeq: clientSeq++ }));
-          }, CMD_EVERY_MS),
-        );
+        every(CMD_EVERY_MS, () => {
+          playing = !playing;
+          send({ type: 'CMD', action: playing ? 'PLAY' : 'PAUSE', clientSeq: clientSeq++ });
+        });
       }, jitter * CMD_EVERY_MS);
     }
-    setTimeout(() => ws.close(), Math.max(0, endAt - Date.now()));
+    setTimeout(() => {
+      closing = true;
+      timers.forEach(clearInterval);
+      ws.close();
+    }, Math.max(0, endAt - Date.now()));
   };
 
   ws.onmessage = (e) => {
@@ -162,7 +167,11 @@ function connect(member, endAt) {
   };
 
   ws.onerror = () => failed.add(1, { stage: 'socket' });
-  ws.onclose = () => timers.forEach(clearInterval);
+  ws.onclose = (e) => {
+    if (!closing) closedEarly.add(1, { code: String(e.code) });
+    closing = true;
+    timers.forEach(clearInterval);
+  };
 }
 
 export function handleSummary(data) {
@@ -176,6 +185,7 @@ export function handleSummary(data) {
     durationS: Math.round(data.state.testRunDurationMs / 1000),
     opened: v('ws_opened', 'count'),
     failed: v('ws_failed', 'count') ?? 0,
+    closedEarly: v('ws_closed_early', 'count') ?? 0,
     serverErrors: v('server_errors', 'count') ?? 0,
     chatReceived: v('chat_msgs_received', 'count'),
     stateReceived: v('state_msgs_received', 'count'),
