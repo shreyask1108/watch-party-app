@@ -51,8 +51,12 @@ Where the spec was silent. Reviewed in PR #9: decisions 1–5 (retention
 drop, order-independence, null vs 0, audit failure → 503, `clientReported`
 funnel stage) approved with conditions, and written into 004 §7.1/§7.2/
 §8.1/§8.3/§10/§11, 003 §8 and 005 §8c, with the order rules, the watch-time
-rules and empty time-series buckets that go with them. The rest below stays
-recorded here as implementation detail.
+rules and empty time-series buckets that go with them. In the second review
+round the rest moved into the specs too: date-range filters, range edge
+cases, feedback paging and the access edge cases into 004 §8.1–§8.3; the
+party-service details into 003 §6a/§9e/§9f/§10/§11. The list below is the
+record of what was decided during implementation; the specs are the source
+of truth.
 
 **Conditions of the approval, done**
 - Dropped events are logged per batch and counted on
@@ -72,6 +76,18 @@ recorded here as implementation detail.
   party service connects as it and is refused
 - The web's `ABANDONED` copy now reads "Nobody joined" / "Nobody joined, so
   it closed" (005 §5.1/§8.8)
+
+**Second review round, done**
+- `init.sql` creates the `analytics` schema, owned by the analytics role,
+  before the party role is granted CREATE on the database, and refuses to
+  adopt an existing `analytics` schema that the analytics role doesn't own
+  outright. Tested: party can't create, drop or take over the schema, and
+  init stops on a party-created one
+- The party role's CREATE on the database is accepted for local dev only;
+  plan 011 carries the note that in production schema creation belongs to
+  a migration role, not the app role (also in 003 §8)
+- Conversions are upserts keyed on `(user_id, attribution_window)`, the
+  table's primary key (`attribution.go`, `ON CONFLICT … DO UPDATE`)
 
 **Consumer (004 §7.2)**
 - **Retention at the door.** An event older than the 13-month window is
