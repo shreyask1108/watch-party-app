@@ -311,14 +311,17 @@ Design notes:
   user under a secret only the analytics service holds. It can't be
   reversed or joined across parties, and it is never served
 - **Separate database user.** The schema is created by, and owned by, the
-  `analytics` role; the party service's role has no grants on it
+  `analytics` role; the party service's role has no grants on it. Neither
+  service connects as a superuser, which no grant could restrict: the party
+  service has its own least-privilege role (`003` §8). Both roles are
+  created by one idempotent setup script (`infra/postgres/init.sql`)
 
 ### 7.2 Writing
 
 | Job | When | Does |
 |---|---|---|
-| Consumer | Continuous | `INSERT … ON CONFLICT DO NOTHING` into `events`; only if that inserted a row, in the same transaction, update `party_summary`, `participation`, `exposures`, `subscriptions`, `feedback`, `funnel_daily` |
-| Attribution | Every 5 min | For every subscription in the last 31 days (late-arriving touch events can still change the answer), find the last touch within each window: a non-subscriber `participation` row for a `PARTY`-arm user, the exposure for a `HOLDOUT` user. Upsert `conversions`; a subscriber with no touch in the window is written with `touch_at = null` |
+| Consumer | Continuous | Drop events older than the retention window (§10); `INSERT … ON CONFLICT DO NOTHING` into `events`; only if that inserted a row, in the same transaction, update `party_summary`, `participation`, `exposures`, `subscriptions`, `feedback`, `funnel_daily` |
+| Attribution | Every 5 min, and at startup | Re-scan a **trailing window of 31 days** (the longest attribution window plus a day of lag): for every subscription in it, find the last touch within each window: a non-subscriber `participation` row for a `PARTY`-arm user, the exposure for a `HOLDOUT` user. Upsert `conversions`; a subscriber with no touch in the window is written with `touch_at = null`. A touch that arrives late but falls inside the trailing window is counted on the next run. Idempotent: conversions are computed only from tables that dedupe on `event_id`, and upserted per user and window, so re-running the job or replaying events changes nothing |
 | Partition manager | Daily, and at startup | Create this and next month's partitions; drop partitions older than 13 months. The consumer also creates a missing month's partition before inserting an older event |
 
 Consumer updates, by event: `party_created` / `content_selected` /
@@ -329,9 +332,30 @@ Consumer updates, by event: `party_created` / `content_selected` /
 `participant_minutes`; `chat_sent` / `reactions` → summary counts;
 `experiment_exposure` → `exposures` (first only); `subscription_started` →
 `subscriptions` (first only); `feedback_submitted` → `feedback` (latest per
-author); funnel stages per §5. Other events are kept raw only. Events can
-arrive in any order across topics, so a `party_summary` row is created by
-whichever event comes first.
+author); funnel stages per §5. Other events are kept raw only.
+
+**Order.** Events can arrive in any order across topics (one party's events
+on one topic stay in order), so every derived rule compares `ts`, never
+arrival order, and the aggregates are the same for any interleaving:
+- A `party_summary` row is created by whichever event comes first
+- `participation` keeps each person's earliest join per party;
+  `exposures` and `subscriptions` keep the first; `feedback` the latest
+- `participant_minutes` moves by the change in `watched_ms`, so a repeated
+  `watch_time` never double-counts; `watched_pct` is capped at 1
+- A funnel's `subscription_started` stage is also counted when the touch
+  that puts the user in that funnel (a non-subscriber join, a
+  `create_party_blocked`) arrives after their subscription, on the
+  subscription's day
+- The participant funnel's `participant_joined` stage counts every joiner;
+  only its conversion stage needs non-subscriber participation
+
+**Dropped events.** An event older than the retention window is not
+written: its month's partition is gone, and one created for it would be
+dropped by the next partition run. Each is counted on the Prometheus counter
+`analytics_events_dropped_total{reason="retention"}` and logged with the
+batch's count and oldest `ts`. A record that isn't a valid envelope is
+skipped the same way, under `reason="malformed"`. The analytics service
+serves `/metrics` on its own port (not through the web proxy).
 
 Consumer commits its Kafka offset only after the database transaction
 commits. A crash replays events, and the `event_id` key makes replay safe.
@@ -346,7 +370,8 @@ Served by the analytics service. Base path `/v1/admin/metrics`.
   checked before any query → otherwise `403 FORBIDDEN` (AC-18). Same check
   on every endpoint, no exceptions
 - Every request that passes the check writes a row to `admin_audit`,
-  including ones then refused for range or rate
+  including ones then refused for range or rate. If the row can't be
+  written, the request fails `503 UNAVAILABLE`: nothing is served unaudited
 - Responses contain **aggregates only**. Never `user_id`, email, display
   name, or chat text (AC-19). Enforced by response DTOs that have no such
   fields, plus a test that scans every response
@@ -374,11 +399,21 @@ Responses cached 60s per parameter set. Aggregates are minutes-fresh anyway.
   "interactionsPerParticipantMinute": 0.42 }
 ```
 
+**Nothing to measure is `null`, not 0.** Counts (`parties`, `participants`,
+`users`, `converted`) are 0 when there is nothing to count. A ratio,
+percentile or mean with nothing to measure is `null`: `participantsPerParty`
+with no parties, `watchPct` with no watch time, `completionRate` with no
+title selected, `rating.mean` with no ratings,
+`interactionsPerParticipantMinute` with no participant-minutes. `endReasons`
+and `rating.distribution` always list every key, 0 if unseen.
+
 **`GET /timeseries?metric=&granularity=`**
 `metric` ∈ `parties | participants | completion_rate | rating_mean | non_subscriber_watch_pct`
 ```json
 { "metric": "parties", "points": [ { "bucket": "2026-12-01", "value": 180 } ] }
 ```
+Every bucket in the range is listed. An empty bucket is 0 for `parties` and
+`participants`, `null` for the rest.
 
 **`GET /funnel?funnel=participant|blocked_creator`**
 ```json
@@ -388,6 +423,9 @@ Responses cached 60s per parameter set. Aggregates are minutes-fresh anyway.
     { "stage": "participant_joined",   "users": 7210, "fromPrevious": 0.60 },
     { "stage": "subscription_started", "users": 540,  "fromPrevious": 0.075 } ] }
 ```
+A stage counted from client-reported events (`cta_clicked`, §1.5) carries
+`"clientReported": true`, so it is shown as such and never read as a
+conversion. `fromPrevious` is 0 when the previous stage is 0.
 
 **`GET /conversion?window=24h|7d|30d`**
 ```json
@@ -455,7 +493,8 @@ feature's core promise.
 
 ## 10. Privacy and retention
 
-- Raw events retained **13 months**, then deleted
+- Raw events retained **13 months**, then deleted. An event that arrives
+  already older than that is dropped, counted and logged (§7.2)
 - Erasure requests propagate to `analytics.events` and every aggregate keyed
   on `user_id`
 - `invite_opened` for unauthenticated users carries no user identifier
@@ -483,3 +522,9 @@ feature's core promise.
 | holdout arm | holdout users counted from exposures, never from joins; a holdout subscription within the window converts, outside it doesn't |
 | feedback resubmit | same author twice → one row, latest rating; no author identity stored |
 | client-reported | `cta_clicked` never counts as a conversion |
+| dropped events | an event older than 13 months is not written; `analytics_events_dropped_total{reason="retention"}` and the log count it |
+| late touch | a join arriving after its subscription's first attribution, inside the trailing window, is counted on the next run; re-running and replaying change nothing |
+| arrival order | any interleaving of the topics gives the same aggregates |
+| least privilege | the party service's role (from `init.sql`) is not a superuser and is refused on every `analytics` table; in CI, the running stack's party service connects as it |
+| audit failure | no audit row → `503`, no data |
+| nulls | an empty range returns `null` ratios and 0 counts |

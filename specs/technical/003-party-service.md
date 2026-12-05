@@ -391,6 +391,14 @@ CREATE TABLE feedback (
 
 Migrations: Flyway, `apps/party/src/main/resources/db/migration/`.
 
+**Database user.** The service connects as its own least-privilege role,
+`party`, never as a superuser (a superuser bypasses every grant). The role
+owns the service's schemas (`public`, `identity_mock` §8a), may create
+schemas because its migrations do, and has no grants on the `analytics`
+schema (`004-analytics.md` §7). It is created, with the `analytics` role,
+by the idempotent setup script `infra/postgres/init.sql`, which also hands
+over objects a superuser created in a database migrated before it existed.
+
 **No PII columns.** `user_id` is pseudonymous; display names and email come
 from `IdentityPort` at read time.
 
