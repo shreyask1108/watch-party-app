@@ -10,6 +10,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/events"
 	protocol "github.com/shreyask1108/watch-party-app/packages/protocol/go"
 )
 
@@ -178,14 +179,10 @@ func TestGraceExpiry(t *testing.T) {
 	if f := p.finalized(n); f[0].reason != protocol.EndReasonHostTimeout || f[0].peak != 2 {
 		t.Fatalf("finalize = %+v", f[0])
 	}
-	var ended bool
-	for _, e := range n.events.all() {
-		if e.Type == "party_ended" && e.PartyId == p.pid && e.Topic == TopicLifecycle && e.Props["reason"] == "HOST_TIMEOUT" {
-			ended = true
-		}
-	}
-	if !ended {
-		t.Fatalf("no party_ended event: %+v", n.events.all())
+	// Finalize emits party_ended, exactly once, with durationMs (003 §6a);
+	// realtime only passes the reason through.
+	if got := p.events(n, "party_ended"); len(got) != 0 {
+		t.Fatalf("realtime emitted party_ended: %+v", got)
 	}
 }
 
@@ -395,6 +392,10 @@ func TestContentEnd(t *testing.T) {
 	}
 	if p.timer("content:ends") != 0 || p.timer("idle:deadlines") != clock.now()+15*60_000 {
 		t.Fatalf("content:ends %d, idle %d", p.timer("content:ends"), p.timer("idle:deadlines"))
+	}
+	// 004 §3: content_ended, from the content sweeper.
+	if got := p.events(n, "content_ended"); len(got) != 1 || got[0].Topic != events.TopicLifecycle || got[0].Props["contentId"] != "bbb" {
+		t.Fatalf("content_ended events = %+v", got)
 	}
 
 	// AC-14: still open, chat live.

@@ -6,11 +6,13 @@ export default defineConfig({
   plugins: [react()],
   // The party API is same-origin under /v1 (nginx does the same in the image),
   // so the browser never makes a cross-origin call. Internal routes aren't proxied.
-  // Chat history lives on realtime (002 §5); listed first so it wins.
+  // Chat history lives on realtime (002 §5) and admin metrics on analytics
+  // (004 §8.4); both listed before /v1 so they win.
   server: {
     port: 5173,
     proxy: {
       '^/v1/parties/[0-9]+/chat$': 'http://localhost:8081',
+      '/v1/admin': 'http://localhost:8082',
       '/v1': 'http://localhost:8080',
     },
   },

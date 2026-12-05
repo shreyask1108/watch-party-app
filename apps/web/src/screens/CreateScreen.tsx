@@ -53,7 +53,7 @@ export function CreateScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per visit
   }, [me]);
 
-  if (upsell) return <UpsellScreen />;
+  if (upsell) return <UpsellScreen onStart={() => setUpsell(false)} />;
   if (!me || !me.isSubscriber) {
     return (
       <>

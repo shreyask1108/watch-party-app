@@ -3,7 +3,7 @@ package com.watchparty.party.party;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-/** Client-facing URLs: invite links and the realtime WebSocket endpoint. */
+/** Client-facing URLs: invite links, title pages, and the realtime WebSocket endpoint. */
 @Component
 public class PublicUrls {
   private final String webBase;
@@ -17,6 +17,11 @@ public class PublicUrls {
 
   public String invite(String token) {
     return webBase + "/wp/" + token;
+  }
+
+  /** The regular player's page for a title, where holdout users are sent (§5 step 4a). */
+  public String content(String contentId) {
+    return webBase + "/content/" + contentId;
   }
 
   public String ws() {

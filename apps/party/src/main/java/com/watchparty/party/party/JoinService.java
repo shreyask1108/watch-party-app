@@ -24,6 +24,9 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class JoinService {
+  /** {@code claim_seat.lua}'s result when a forced hand-off took the seat from another device. */
+  private static final String HANDOFF = "HANDOFF";
+
   private final Invites invites;
   private final PartyRepository parties;
   private final Rehydrator rehydrator;
@@ -34,6 +37,7 @@ public class JoinService {
   private final CatalogPort catalog;
   private final PublicUrls urls;
   private final EventPublisher events;
+  private final HoldoutExperiment holdout;
 
   public JoinService(
       Invites invites,
@@ -45,7 +49,8 @@ public class JoinService {
       EntitlementPort entitlement,
       CatalogPort catalog,
       PublicUrls urls,
-      EventPublisher events) {
+      EventPublisher events,
+      HoldoutExperiment holdout) {
     this.invites = invites;
     this.parties = parties;
     this.rehydrator = rehydrator;
@@ -56,6 +61,7 @@ public class JoinService {
     this.catalog = catalog;
     this.urls = urls;
     this.events = events;
+    this.holdout = holdout;
   }
 
   public record Request(
@@ -92,14 +98,28 @@ public class JoinService {
     Identity user = identity.find(caller.userId()).orElseThrow(PartyErrors::unauthorized);
     String contentId =
         state.map(s -> s.get("content_id")).filter(c -> !c.isEmpty()).orElse(row.contentId());
-    if (contentId != null) {
-      Optional<Title> title = catalog.get(contentId);
-      title
-          .flatMap(t -> PartyRules.viewable(t, user))
-          .ifPresent(
-              code -> {
-                throw new ApiException(code, HttpStatus.FORBIDDEN, PartyRules.message(code));
-              });
+    Optional<Title> title = contentId == null ? Optional.empty() : catalog.get(contentId);
+    title
+        .flatMap(t -> PartyRules.viewable(t, user))
+        .ifPresent(
+            code -> {
+              throw new ApiException(code, HttpStatus.FORBIDDEN, PartyRules.message(code));
+            });
+    // 4a. Holdout (004 §5): only a non-subscriber's first join, while the experiment runs.
+    boolean subscriber = entitlement.isSubscriber(caller.userId());
+    if (!subscriber
+        && holdout.running()
+        && !participants.exists(partyId, caller.userId())) {
+      HoldoutExperiment.Arm arm = holdout.arm(caller.userId());
+      Map<String, Object> exposure = new HashMap<>();
+      exposure.put("experiment", HoldoutExperiment.NAME);
+      exposure.put("arm", arm.name());
+      exposure.put("inviteToken", req.inviteToken());
+      events.publish(
+          new Event(Event.PARTICIPANT, "experiment_exposure", partyId, caller.userId(), exposure));
+      if (arm == HoldoutExperiment.Arm.HOLDOUT) {
+        throw heldOut(title);
+      }
     }
     // 5. Atomic seat claim.
     String label = req.deviceLabel() == null ? "" : req.deviceLabel();
@@ -120,9 +140,9 @@ public class JoinService {
       case LiveParty.Claim.NotMember n -> throw new IllegalStateException("join never checks membership");
       case LiveParty.Claim.Kicked k -> throw kicked();
     }
-    boolean newSeat = "NEW".equals(((LiveParty.Claim.Ok) claim).kind());
+    String kind = ((LiveParty.Claim.Ok) claim).kind();
+    boolean newSeat = "NEW".equals(kind);
     // 6. Durable participant record. Give back a seat we just took if this fails.
-    boolean subscriber = entitlement.isSubscriber(caller.userId());
     boolean rejoin;
     try {
       rejoin = !participants.upsertJoin(partyId, caller.userId(), subscriber);
@@ -144,11 +164,14 @@ public class JoinService {
     props.put("isSubscriber", subscriber);
     props.put("rejoin", rejoin);
     events.publish(new Event(Event.PARTICIPANT, "participant_joined", partyId, caller.userId(), props));
+    if (HANDOFF.equals(kind)) {
+      events.publish(handoff(partyId, caller.userId()));
+    }
     // 9.
     return response(row, ticket);
   }
 
-  /** §5.3: a fresh ticket for a current member. No invite, no seat added, no event. */
+  /** §5.3: a fresh ticket for a current member. No invite, no seat added, no join event. */
   public Response reconnect(AuthUser caller, long partyId, ReconnectRequest req) {
     // 1.
     if (caller.isAdmin()) {
@@ -175,7 +198,26 @@ public class JoinService {
     }
     // 4–5.
     String ticket = live.issueTicket(partyId, caller.userId(), req.deviceId(), user.displayName());
+    if (claim instanceof LiveParty.Claim.Ok ok && HANDOFF.equals(ok.kind())) {
+      events.publish(handoff(partyId, caller.userId()));
+    }
     return response(row, ticket);
+  }
+
+  private static Event handoff(long partyId, String userId) {
+    return new Event(Event.PARTICIPANT, "handoff", partyId, userId, Map.of());
+  }
+
+  /** {@code content} and {@code contentUrl} are both null if no title is selected yet. */
+  private ApiException heldOut(Optional<Title> title) {
+    Map<String, Object> extra = new HashMap<>();
+    extra.put(
+        "content",
+        title.map(t -> new MyPartiesService.ContentSummary(t.id(), t.title(), t.posterUrl()))
+            .orElse(null));
+    extra.put("contentUrl", title.map(t -> urls.content(t.id())).orElse(null));
+    return new ApiException(
+        ErrorCode.HOLDOUT, "This party isn't available to you, but you can watch the title.", extra);
   }
 
   private Response response(PartyRow row, String ticket) {

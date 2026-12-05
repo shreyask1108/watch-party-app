@@ -1,5 +1,9 @@
 package com.watchparty.party.party;
 
+import java.util.Collection;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -60,6 +64,31 @@ public class ParticipantRepository {
     db.sql("UPDATE participants SET left_at = now() WHERE party_id = ? AND left_at IS NULL")
         .param(partyId)
         .update();
+  }
+
+  /** A participants row's final watch time (§6a {@code watch_time}). */
+  public record WatchTime(String userId, long watchedMs) {}
+
+  public List<WatchTime> watchTimes(long partyId) {
+    return db.sql(
+            "SELECT user_id, watched_ms FROM participants WHERE party_id = ? ORDER BY joined_at, user_id")
+        .param(partyId)
+        .query((rs, n) -> new WatchTime(rs.getString("user_id"), rs.getLong("watched_ms")))
+        .list();
+  }
+
+  /** The subset of {@code partyIds} that {@code userId} has rated (§9a {@code rated}). */
+  public Set<Long> ratedBy(String userId, Collection<Long> partyIds) {
+    if (partyIds.isEmpty()) {
+      return Set.of();
+    }
+    return db.sql("SELECT party_id FROM feedback WHERE user_id = :user AND party_id IN (:ids)")
+        .param("user", userId)
+        .param("ids", partyIds)
+        .query(Long.class)
+        .list()
+        .stream()
+        .collect(Collectors.toUnmodifiableSet());
   }
 
   /** §7: retries are idempotent; the latest submission wins. */

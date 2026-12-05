@@ -2,7 +2,7 @@
 -- KEYS[1] party:{pid}:state
 -- ARGV[1] user_id  ARGV[2] PLAY|PAUSE|SEEK  ARGV[3] SEEK target ms ('' otherwise)
 -- ARGV[4] TTL seconds
--- Returns {'OK', HGETALL state...} or {error code}.
+-- Returns {'OK', HGETALL state..., 'from_ms', position before} or {error code}.
 local state = KEYS[1]
 local uid, action = ARGV[1], ARGV[2]
 
@@ -41,4 +41,7 @@ redis.call('HINCRBY', state, 'seq', 1)
 redis.call('EXPIRE', state, ARGV[4])
 local out = redis.call('HGETALL', state)
 table.insert(out, 1, 'OK')
+-- The derived position just before the command, for playback_command (004 §3).
+table.insert(out, 'from_ms')
+table.insert(out, string.format('%d', current))
 return out

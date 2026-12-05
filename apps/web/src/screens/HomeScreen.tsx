@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { inviteTokenOf, type MyParties, type OpenParty } from '../api/party';
+import { inviteTokenOf, type FeedbackDue, type MyParties, type OpenParty } from '../api/party';
 import { useApi } from '../app/api';
 import { STATUS_LABEL, timeAgo } from '../app/format';
+import { readSessionItem, writeSessionItem } from '../app/storage';
 import { PrimaryButton, SecondaryButton } from '../components/Buttons';
 import { ErrorBanner } from '../components/ErrorBanner';
+import { RatingForm } from '../components/RatingForm';
 import { StatusPill } from '../components/StatusPill';
 import { END_REASON_COPY } from '../party/errors';
 import { useToast } from '../store/toast';
@@ -17,6 +19,47 @@ export const MAX_PER_DAY = 10;
 /** 0 and "unknown" are different facts (005 §5.1). */
 export function watchingLabel(count: number | null): string {
   return count === null ? '— watching' : `${count} watching`;
+}
+
+const DISMISSED_KEY = 'wp.ratingDismissed';
+
+/** Rating cards dismissed in this tab's session (005 §5.1): not a rating, so the server still lists them. */
+function dismissedRatings(): string[] {
+  try {
+    const v: unknown = JSON.parse(readSessionItem(DISMISSED_KEY) ?? '[]');
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function RatingCards({ due }: { due: FeedbackDue[] }) {
+  const [hidden, setHidden] = useState<string[]>(dismissedRatings);
+  const [rated, setRated] = useState<string[]>([]);
+  const shown = due.filter((d) => !hidden.includes(d.partyId) && !rated.includes(d.partyId));
+  if (shown.length === 0) return null;
+  const dismiss = (partyId: string) => {
+    const next = [...dismissedRatings(), partyId];
+    writeSessionItem(DISMISSED_KEY, JSON.stringify(next));
+    setHidden(next);
+  };
+  return (
+    <section aria-label="Rate your parties">
+      <ul className="rating-cards">
+        {shown.map((d) => (
+          <li key={d.partyId} className="card rating-card">
+            <RatingForm
+              partyId={d.partyId}
+              heading={`How was ${d.title ?? d.content?.title ?? 'your watch party'}?`}
+              skipLabel="Dismiss"
+              onSubmitted={() => setRated((r) => [...r, d.partyId])}
+              onSkip={() => dismiss(d.partyId)}
+            />
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 export function HomeScreen() {
@@ -58,6 +101,9 @@ export function HomeScreen() {
             )}
           </div>
         </section>
+
+        {/* Tolerates a service that predates feedbackDue (003 §9a). */}
+        {data && <RatingCards due={data.feedbackDue ?? []} />}
 
         <section>
           <h2>Your open parties</h2>

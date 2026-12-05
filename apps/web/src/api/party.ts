@@ -1,5 +1,5 @@
 import type { ChatMessage, Content, PartyStatus } from '@watch-party/protocol';
-import { request, type Fetch } from './http';
+import { ApiError, request, type Fetch } from './http';
 
 // Shapes from specs/technical/003-party-service.md.
 
@@ -65,6 +65,19 @@ export interface EndedParty {
   endedAt: string;
   endReason: string;
   peakParticipants: number | null;
+  /** Within the 1h feedback window (003 §7). */
+  feedbackOpen: boolean;
+  /** The caller has rated it. */
+  rated: boolean;
+}
+
+/** A party the caller took part in, ended within the hour, not yet rated (003 §9a). */
+export interface FeedbackDue {
+  partyId: string;
+  title: string | null;
+  content: { id: string; title: string; posterUrl: string } | null;
+  endedAt: string;
+  feedbackClosesAt: string;
 }
 
 export interface MyParties {
@@ -72,6 +85,48 @@ export interface MyParties {
   /** Parties created today (Asia/Kolkata), for the daily-cap count (003 §9a). */
   createdToday: number;
   recent: EndedParty[];
+  /** Drives Home's rating card, for participants as well as hosts (005 §5.1). */
+  feedbackDue: FeedbackDue[];
+}
+
+/** 003 §7: rating 1..5, optional comment ≤ 1000 characters. */
+export interface FeedbackRequest {
+  rating: number;
+  comment?: string;
+}
+
+export const MAX_COMMENT = 1000;
+
+export type CtaSurface = 'CONTENT_END' | 'CREATE_BLOCKED';
+export type CtaAction = 'SHOWN' | 'CLICKED';
+
+/** 003 §9f. `partyId` only where there is one (CONTENT_END). */
+export interface CtaEvent {
+  surface: CtaSurface;
+  action: CtaAction;
+  partyId?: string;
+}
+
+/**
+ * `403 HOLDOUT` on join (003 §5 step 4a): the plain content link instead of
+ * the party. Both null when the party has no title yet.
+ */
+export interface Holdout {
+  content: { id: string; title: string; posterUrl: string } | null;
+  contentUrl: string | null;
+}
+
+/** The holdout body of a join refusal, or null if it isn't one. */
+export function holdoutOf(e: unknown): Holdout | null {
+  if (!(e instanceof ApiError) || e.code !== 'HOLDOUT') return null;
+  const c = e.body.content;
+  const url = e.body.contentUrl;
+  const content =
+    c !== null && typeof c === 'object' && 'id' in c && 'title' in c &&
+    typeof c.id === 'string' && typeof c.title === 'string'
+      ? { id: c.id, title: c.title, posterUrl: 'posterUrl' in c && typeof c.posterUrl === 'string' ? c.posterUrl : '' }
+      : null;
+  return { content, contentUrl: typeof url === 'string' ? url : null };
 }
 
 export interface JoinRequest {
@@ -177,6 +232,25 @@ export class PartyApi {
       method: 'DELETE',
       token: this.token(),
     });
+  }
+
+  /** Upsert: a resubmission replaces the earlier rating (003 §7). */
+  submitFeedback(partyId: string, req: FeedbackRequest): Promise<void> {
+    return request(this.fetchFn, `/v1/parties/${partyId}/feedback`, {
+      method: 'POST',
+      token: this.token(),
+      body: req,
+    });
+  }
+
+  /** Client-reported CTA impression or click (003 §9f). */
+  reportCta(event: CtaEvent): Promise<void> {
+    return request(this.fetchFn, '/v1/events/cta', { method: 'POST', token: this.token(), body: event });
+  }
+
+  /** Mock adapter only: stands in for the external subscription flow (003 §9e). */
+  subscribe(): Promise<{ isSubscriber: boolean }> {
+    return request(this.fetchFn, '/v1/me/subscription', { method: 'POST', token: this.token() });
   }
 
   playback(contentId: string): Promise<Playback> {

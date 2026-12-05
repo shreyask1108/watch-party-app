@@ -1,7 +1,9 @@
 package com.watchparty.party.it;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.entry;
 
+import com.watchparty.party.events.Event;
 import com.watchparty.party.support.Api;
 import com.watchparty.party.support.IntegrationTest;
 import java.util.List;
@@ -77,6 +79,69 @@ class InternalIT extends IntegrationTest {
         "participants", List.of(Map.of("userId", "u_kabir", "watchedMs", 1)))).status()).isEqualTo(204);
     Map<String, Object> again = jdbc.queryForMap("SELECT * FROM parties WHERE id = ?", p.id());
     assertThat(again).containsEntry("end_reason", "HOST_ENDED").containsEntry("ended_at", endedAt);
+  }
+
+  /** §6a, §12 "finalize events": once, only when this call ends the party. */
+  @Test
+  void finalizeEmitsPartyEndedAndOneWatchTimePerParticipantOnce() {
+    Api.Party p = api.create(api.login(ASHA), 5, "bbb");
+    api.join(api.login(ASHA), p, "host");
+    api.join(api.login(KABIR), p, "d");
+    String kabirLeft = api.registerNew();
+    api.join(kabirLeft, p, "d");
+    api.delete("/v1/parties/" + p.id() + "/participants/me", kabirLeft); // left early: still counted
+    jdbc.update("UPDATE parties SET created_at = now() - interval '42 minutes' WHERE id = ?", p.id());
+    events().clear();
+
+    String path = "/internal/parties/" + p.id() + "/finalize";
+    assertThat(api.post(path, null, Map.of("reason", "HOST_ENDED", "peakParticipants", 3,
+        "participants", List.of(Map.of("userId", "u_kabir", "watchedMs", 412000),
+            Map.of("userId", "u_asha", "watchedMs", 500000)))).status()).isEqualTo(204);
+
+    long durationMs = jdbc.queryForObject(
+        "SELECT floor(extract(epoch FROM ended_at - created_at) * 1000)::bigint FROM parties WHERE id = ?",
+        Long.class, p.id());
+    assertThat(durationMs).isBetween(42 * 60_000L, 43 * 60_000L);
+    assertThat(events().ofType("party_ended")).singleElement().satisfies(e -> {
+      assertThat(e.topic()).isEqualTo(Event.LIFECYCLE);
+      assertThat(e.partyId()).isEqualTo(p.id());
+      assertThat(e.userId()).isNull();
+      assertThat(e.props()).containsOnly(entry("reason", "HOST_ENDED"),
+          entry("durationMs", durationMs), entry("peakParticipants", 3));
+    });
+    List<Event> watch = events().ofType("watch_time");
+    assertThat(watch).hasSize(3).allSatisfy(e -> {
+      assertThat(e.topic()).isEqualTo(Event.PARTICIPANT);
+      assertThat(e.partyId()).isEqualTo(p.id());
+      assertThat(e.props()).containsEntry("contentDurationMs", 634584L);
+    });
+    Map<String, Object> byUser = new java.util.HashMap<>();
+    watch.forEach(e -> byUser.put(e.userId(), e.props().get("watchedMs")));
+    String leftId = jdbc.queryForObject(
+        "SELECT user_id FROM participants WHERE party_id = ? AND user_id NOT IN ('u_asha', 'u_kabir')",
+        String.class, p.id());
+    assertThat(byUser).containsOnly(entry("u_asha", 500000L), entry("u_kabir", 412000L), entry(leftId, 0L));
+
+    // A retry changes nothing and emits nothing.
+    events().clear();
+    assertThat(api.post(path, null, Map.of("reason", "IDLE", "peakParticipants", 9,
+        "participants", List.of())).status()).isEqualTo(204);
+    assertThat(events().all()).isEmpty();
+  }
+
+  @Test
+  void watchTimeWithoutATitleHasNullContentDuration() {
+    Api.Party p = api.create(api.login(ASHA), 5, null);
+    api.join(api.login(KABIR), p, "d");
+    events().clear();
+    api.post("/internal/parties/" + p.id() + "/finalize", null,
+        Map.of("reason", "ABANDONED", "peakParticipants", 1, "participants", List.of()));
+    assertThat(events().ofType("watch_time")).singleElement().satisfies(e -> {
+      assertThat(e.userId()).isEqualTo("u_kabir");
+      assertThat(e.props()).containsEntry("watchedMs", 0L).containsEntry("contentDurationMs", null);
+    });
+    assertThat(events().ofType("party_ended")).singleElement()
+        .satisfies(e -> assertThat(e.props()).containsEntry("reason", "ABANDONED"));
   }
 
   /** Realtime's minimal END_PARTY sends no participants; open rows still close (§6a). */

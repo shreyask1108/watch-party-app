@@ -186,7 +186,8 @@ return full state
 **`TIME` from Redis, not the node clock.** All nodes share one clock source
 for anchors and deadlines.
 
-Then: `PUBLISH party:{pid} STATE`, emit `playback_command` to Kafka.
+Then: `PUBLISH party:{pid} STATE`, emit `playback_command { action, fromMs, toMs }`
+to Kafka: `fromMs` is `current` above, `toMs` the new `position_ms`.
 
 ### 3.4 Content end detection
 On every transition into `PLAYING`:
@@ -204,7 +205,7 @@ position`); after any command it writes the exact `end_at` if the result is
 `PLAYING`, else removes the entry. `SELECT_CONTENT` (status `READY`) removes
 it too. Entering `CONTENT_ENDED` sets `position_ms = duration_ms`,
 `anchor_at = now`, `seq++`, publishes `STATE`, and first `ZADD`s
-`idle:deadlines` at `now + 15 min`.
+`idle:deadlines` at `now + 15 min`. Kafka `content_ended { contentId }`.
 
 ### 3.5 SELECT_CONTENT
 1. Host check; status in `LOBBY | READY | CONTENT_ENDED`
@@ -225,6 +226,7 @@ it too. Entering `CONTENT_ENDED` sets `position_ms = duration_ms`,
    response), `position_ms = 0`, `status = READY`, `seq++`
 4. Set `ready = false` on every member's profile (same script as step 3)
 5. Publish `STATE` (carrying the new `content`), then one `PRESENCE UPDATED` per member
+6. Kafka `content_selected { contentId }`
 
 ### 3.6 END_PARTY
 Host check → end party with `reason = HOST_ENDED` (§9).
@@ -323,6 +325,8 @@ reconnect refuse that user for the party's lifetime.
 - Allowed values: the 8 `ReactionId`s in §1.3. Anything else →
   `ERROR INVALID_COMMAND`
 - Per-user limit: 10/s
+- Each published window also goes to Kafka as `reactions { counts }`, with
+  no user (`004-analytics.md` §3)
 
 ## 7. Presence and host absence
 
@@ -331,6 +335,11 @@ reconnect refuse that user for the party's lifetime.
 - **3 missed heartbeats (15s)** or socket close → disconnected
 - Heartbeats update `watched_ms` accumulation in `party:{pid}:watched`
   (see `004-analytics.md` §4)
+- Every 10th heartbeat per socket that reports `PLAYING` while the party is
+  `PLAYING` emits `drift_sample { driftMs }`, `positionMs` minus the derived
+  position at the node's server time
+- A socket whose `STATUS` leaves `BUFFERING` emits `buffering { durationMs }`
+  for that stall, measured on the node
 
 **Across nodes.** The two rules above run on the node holding the socket, so
 they never fire if that node dies outright: its members would stay
@@ -450,8 +459,10 @@ and:
    these closes start no seat hold or host grace
 3. Call party service `POST /internal/parties/{id}/finalize` with per-user
    `watched_ms` and `peakParticipants` from the state's `peak_participants`
-4. Kafka `party_ended { reason, peakParticipants }`. `durationMs`
-   (`004-analytics.md` §3) is added in plan 009
+4. No `party_ended` from realtime: finalize emits it, exactly once, with
+   `durationMs` from the party's Postgres `created_at`, which realtime
+   doesn't have (`003-party-service.md` §6a). Realtime passes the end reason
+   through to finalize
 5. Leave Redis keys to TTL (shortened to 1h: state, members, profiles,
    watched, heartbeats, chat, kicked)
 

@@ -373,30 +373,35 @@ func (s *Store) ReadParticipants(ctx context.Context, pid string, hostUserId str
 // (§3.4). seekMs is required for SEEK. now is server time, for the projected
 // end written before a PLAY: the entry exists before the party is PLAYING,
 // and is re-scored to the exact end from the new anchor after (000 §6).
-func (s *Store) ApplyCmd(ctx context.Context, pid, userId string, action protocol.CommandAction, seekMs *int64, now int64) (Live, error) {
+// fromMs is the derived position just before the command (004 §3).
+func (s *Store) ApplyCmd(ctx context.Context, pid, userId string, action protocol.CommandAction, seekMs *int64, now int64) (live Live, fromMs int64, err error) {
 	seek := ""
 	if seekMs != nil {
 		seek = strconv.FormatInt(*seekMs, 10)
 	}
 	if action == protocol.CommandActionPlay {
 		if before, ok, err := s.ReadState(ctx, pid); err != nil {
-			return Live{}, err
+			return Live{}, 0, err
 		} else if ok && before.State.HostUserId == userId && before.State.DurationMs > 0 {
 			remaining := before.State.DurationMs - before.State.PositionMs
 			if before.State.Status == protocol.PartyStatusPlaying {
 				remaining = before.State.DurationMs - (before.State.PositionMs + now - before.State.AnchorAt)
 			}
 			if err := s.rdb.ZAdd(ctx, contentEnds, redis.Z{Score: float64(now + max(remaining, 0)), Member: pid}).Err(); err != nil {
-				return Live{}, err
+				return Live{}, 0, err
 			}
 		}
 	}
-	live, err := runStateScript(ctx, s.rdb, applyCmdScript, []string{stateKey(pid)},
+	fields, err := runScript(ctx, s.rdb, applyCmdScript, []string{stateKey(pid)},
 		userId, string(action), seek, int64(PartyTTL.Seconds()))
 	if err != nil {
-		return Live{}, err
+		return Live{}, 0, err
 	}
-	return live, s.scheduleContentEnd(ctx, pid, live.State)
+	if live, err = decodeLive(fields); err != nil {
+		return Live{}, 0, err
+	}
+	fromMs, _ = strconv.ParseInt(fields["from_ms"], 10, 64)
+	return live, fromMs, s.scheduleContentEnd(ctx, pid, live.State)
 }
 
 // SelectContent runs select_content.lua (002 §3.5 steps 3–4).

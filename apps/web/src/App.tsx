@@ -8,6 +8,7 @@ import { HomeScreen } from './screens/HomeScreen';
 import { InviteScreen } from './screens/InviteScreen';
 import { LoginScreen } from './screens/LoginScreen';
 import { PartyRoomScreen } from './screens/room/PartyRoomScreen';
+import { TitleScreen } from './screens/TitleScreen';
 import { useAuth } from './store/auth';
 
 /** Loads `/v1/me` for a stored token; a rejected token signs out. */
@@ -76,6 +77,7 @@ export function AppRoutes() {
       <Route path="/create" element={<UserOnly><CreateScreen /></UserOnly>} />
       <Route path="/wp/:token" element={<UserOnly allowAnonymous><InviteScreen /></UserOnly>} />
       <Route path="/party/:id" element={<UserOnly><PartyRoomScreen /></UserOnly>} />
+      <Route path="/content/:id" element={<UserOnly><TitleScreen /></UserOnly>} />
       <Route path="/admin" element={<AdminOnly><AdminScreen /></AdminOnly>} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

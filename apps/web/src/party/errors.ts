@@ -54,12 +54,26 @@ export function joinErrorCopy(e: unknown, capacity?: number): string {
   }
 }
 
+/** Feedback refused (005 §9): shown inline under the rating form. */
+export function feedbackErrorCopy(e: unknown): string {
+  if (e instanceof NetworkError) return "Couldn't send your rating. Check your connection and try again.";
+  if (!(e instanceof ApiError)) return 'Something went wrong. Please try again.';
+  switch (e.code) {
+    case 'NOT_PARTICIPANT':
+      return 'Only people in this party can rate it';
+    case 'FEEDBACK_CLOSED':
+      return 'Rating for this party has closed';
+    default:
+      return e.message;
+  }
+}
+
 /** Home's recently-ended wording: the host's own history, first person (005 §5.1). */
 export const END_REASON_COPY: Record<EndReason, string> = {
   HOST_ENDED: 'You ended it',
   HOST_TIMEOUT: 'Host away too long',
   IDLE: 'Idle after film',
-  ABANDONED: 'Everyone left',
+  ABANDONED: 'Nobody joined',
 };
 
 /** The live toast is seen in the room by everyone, so third person (005 §8.8). */
@@ -67,7 +81,7 @@ export const END_REASON_LIVE_COPY: Record<EndReason, string> = {
   HOST_ENDED: 'The host ended it',
   HOST_TIMEOUT: 'The host was away too long',
   IDLE: 'It went idle after the film',
-  ABANDONED: 'Everyone left',
+  ABANDONED: 'Nobody joined, so it closed',
 };
 
 /** The toast after a party ends (005 §8.8). */

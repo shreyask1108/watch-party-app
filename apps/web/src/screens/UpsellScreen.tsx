@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router';
+import { useSubscribeCta } from '../app/cta';
 import { PrimaryButton, SecondaryButton } from '../components/Buttons';
 import { AppHeader } from './Header';
 
@@ -12,10 +13,12 @@ export function parseInvite(input: string): string | null {
 
 /**
  * Shown when the server refuses create with SUBSCRIPTION_REQUIRED (005 §7).
- * It gates hosting, never the feature: joining is always free.
+ * It gates hosting, never the feature: joining is always free. The subscribe
+ * button is the mock subscription (003 §9e); `onStart` then opens the form.
  */
-export function UpsellScreen() {
+export function UpsellScreen({ onStart }: { onStart(): void }) {
   const navigate = useNavigate();
+  const cta = useSubscribeCta('CREATE_BLOCKED', null, true);
   const [link, setLink] = useState('');
   const [error, setError] = useState<string | null>(null);
 
@@ -39,9 +42,21 @@ export function UpsellScreen() {
             Subscribers can host watch parties for up to 100 people. Anyone with an invite link can join and watch
             the whole title free, subscription or not.
           </p>
-          <PrimaryButton onClick={() => window.alert('Subscription sign-up is outside Watch Party.')}>
-            See subscription plans
-          </PrimaryButton>
+          {cta.state === 'done' ? (
+            <div className="cta" role="status">
+              <p>You&apos;re subscribed. Ready to host?</p>
+              <PrimaryButton onClick={onStart}>Start a watch party</PrimaryButton>
+            </div>
+          ) : (
+            <>
+              <PrimaryButton disabled={cta.state === 'busy'} onClick={() => void cta.subscribe()}>
+                Subscribe
+              </PrimaryButton>
+              {cta.state === 'error' && (
+                <p className="field-error">Couldn&apos;t start your subscription. Please try again.</p>
+              )}
+            </>
+          )}
           <form className="paste-invite" onSubmit={open}>
             <label className="field">
               <span>Got an invite link instead?</span>

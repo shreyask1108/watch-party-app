@@ -4,12 +4,16 @@ import (
 	"context"
 	"time"
 
+	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/events"
 	protocol "github.com/shreyask1108/watch-party-app/packages/protocol/go"
 )
 
 // maxWatchCreditMs caps what one heartbeat credits, so a long gap is never
 // counted as watching (004 §4).
 const maxWatchCreditMs = 10_000
+
+// driftSampleEvery: one drift_sample per this many PLAYING heartbeats (004 §3).
+const driftSampleEvery = 10
 
 // disconnectTimeout bounds the seat-hold writes after a socket ends.
 const disconnectTimeout = 5 * time.Second
@@ -24,6 +28,12 @@ func (n *Node) handleHeartbeat(ctx context.Context, c *conn, m *protocol.Heartbe
 	now := n.now()
 	credit := min(max(now-c.lastBeat, 0), maxWatchCreditMs)
 	c.lastBeat = now
+	if m.State == protocol.HeartbeatStatePlaying {
+		c.playingBeats++
+		if c.playingBeats%driftSampleEvery == 0 {
+			n.sampleDrift(ctx, c, m.PositionMs, now)
+		}
+	}
 	restored, err := n.store.Heartbeat(ctx, c.ticket.Pid, c.ticket.UserId, c.ticket.DeviceId, credit, now)
 	if err != nil {
 		// Informational: no reply. The next heartbeat tries again.
@@ -42,12 +52,30 @@ func (n *Node) handleHeartbeat(ctx context.Context, c *conn, m *protocol.Heartbe
 	}
 }
 
+// sampleDrift emits drift_sample if the party is PLAYING: the reported
+// position minus the derived one at the node's server time (002 §7.1).
+func (n *Node) sampleDrift(ctx context.Context, c *conn, positionMs, now int64) {
+	live, ok, err := n.store.ReadState(ctx, c.ticket.Pid)
+	if err != nil || !ok || live.State.Status != protocol.PartyStatusPlaying {
+		return
+	}
+	derived := live.State.PositionMs + now - live.State.AnchorAt
+	n.emit(events.TopicPlayback, "drift_sample", c.ticket.Pid, c.ticket.UserId, map[string]any{"driftMs": positionMs - derived})
+}
+
 // handleStatus is 002 §1.3: BUFFERING shows on everyone's list; READY counts
-// toward "N of M ready".
+// toward "N of M ready". A stall's length goes to analytics when it ends.
 func (n *Node) handleStatus(ctx context.Context, c *conn, m *protocol.StatusMessage) {
 	if !validClientStatus(m.State) {
 		n.reject(c, protocol.ErrorInvalidCommand, "Invalid status.", nil)
 		return
+	}
+	switch now := n.now(); {
+	case m.State == protocol.ClientStatusBuffering && c.bufferingSince == 0:
+		c.bufferingSince = now
+	case m.State != protocol.ClientStatusBuffering && c.bufferingSince != 0:
+		n.emit(events.TopicPlayback, "buffering", c.ticket.Pid, c.ticket.UserId, map[string]any{"durationMs": max(now-c.bufferingSince, 0)})
+		c.bufferingSince = 0
 	}
 	p, err := n.store.SetStatus(ctx, c.ticket.Pid, c.ticket.UserId, c.ticket.DeviceId, m.State)
 	if err != nil {

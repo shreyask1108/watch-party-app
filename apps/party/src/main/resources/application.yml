@@ -34,3 +34,12 @@ party:
   ws-url: ${PUBLIC_WS_URL:ws://localhost:8081/ws}
   kafka:
     brokers: ${KAFKA_BROKERS:localhost:19092}
+  # Conversion holdout, experiment party_invite_holdout (004-analytics.md §5, 003 §5 step 4a).
+  holdout:
+    # Percent of eligible users in HOLDOUT: SHA-256(salt || user_id) mod 100 < pct.
+    pct: ${HOLDOUT_PCT:10}
+    # Fixed, so a user keeps one arm across visits and devices. Changing it reshuffles arms.
+    salt: ${HOLDOUT_SALT:party-invite-holdout-2026}
+    # Nobody is assigned from this moment on. A date means its start in Asia/Kolkata;
+    # an ISO-8601 instant (e.g. 2027-03-04T18:30:00Z) is used as given.
+    ends-at: ${HOLDOUT_ENDS_AT:2027-03-05}

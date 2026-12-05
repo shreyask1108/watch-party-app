@@ -10,4 +10,6 @@ public record Event(String topic, String type, Long partyId, String userId, Map<
   public static final String LIFECYCLE = "party.lifecycle";
   public static final String PARTICIPANT = "party.participant";
   public static final String INTERACTION = "party.interaction";
+  /** The subscription service's topic; mocked by {@code POST /v1/me/subscription} (003 §9e). */
+  public static final String SUBSCRIPTION = "subscription.events";
 }

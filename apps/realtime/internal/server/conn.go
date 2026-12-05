@@ -63,6 +63,11 @@ type conn struct {
 	// lastBeat is the server time of the last heartbeat, or of connect.
 	// Read and written only by the socket's read loop.
 	lastBeat int64
+	// playingBeats counts heartbeats reporting PLAYING, for drift_sample;
+	// bufferingSince is when the current stall began, or 0 (004 §3). Read
+	// loop only.
+	playingBeats   int64
+	bufferingSince int64
 }
 
 func newConn(n *Node, ws *websocket.Conn, t store.Ticket) *conn {
