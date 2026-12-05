@@ -45,7 +45,7 @@ same schema.
 | `HOST_ABSENT` | `graceDeadline`, `positionAtHostDisconnect` | Grace starts |
 | `HOST_RETURNED` | — | Grace cancelled |
 | `PARTY_ENDED` | `reason` | Terminal |
-| `FORCE_DISCONNECT` | `reason: HANDOFF\|KICKED` | Targeted |
+| `FORCE_DISCONNECT` | `reason: HANDOFF\|KICKED\|LEFT` | Targeted |
 | `RECONNECT_HINT` | `afterMs` | Before graceful drain |
 | `ERROR` | `code`, `message`, `ref?` | Rejections |
 
@@ -178,7 +178,9 @@ PUBLISH PRESENCE RECONNECTING
 Reconnect within 60s → removed from the set, seat kept. Expiry → seat
 released, `PRESENCE LEFT`.
 
-Explicit `LEAVE` → release immediately.
+Explicit `LEAVE` → release immediately via `release_seat.lua`, the same
+script the REST leave endpoint uses (`003-party-service.md` §9b). Host
+sending `LEAVE` → `ERROR INVALID_COMMAND`.
 
 ### 7.3 Host disconnect
 Unless the disconnect is a confirmed hand-off (`expected_reconnect` flag

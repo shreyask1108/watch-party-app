@@ -1,10 +1,11 @@
 # CLAUDE.md — Watch Party App
 
 ## Project
-A Watch Party application: synchronized video watching with friends/groups,
-likely with chat and reactions alongside playback. The precise scope, user
-stories, and architecture are to be defined through the spec process below —
-treat anything beyond this paragraph as undecided until a spec says otherwise.
+JioHotstar Watch Party: a subscriber hosts a room where invitees —
+subscribers or not — watch the same VOD title in sync and chat. Hotstar
+admins view feature metrics. Scope: `specs/product/001-watch-party.md`.
+Design: `specs/technical/000-architecture.md`. Anything not in a spec is
+undecided.
 
 ## Development approach: Spec-Driven Development
 This project follows a specification-first workflow. The specs and plans are

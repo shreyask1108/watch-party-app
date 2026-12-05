@@ -10,6 +10,7 @@
 - [ ] Heartbeats (5s) and 15s liveness detection
 - [ ] `STATUS` handling and `PRESENCE` events, incl. BUFFERING indicator
 - [ ] `watched_ms` accumulation per spec `004-analytics.md` §4
+- [ ] WebSocket `LEAVE` → `release_seat.lua` (shared with REST leave); host `LEAVE` rejected
 - [ ] Participant disconnect → `RECONNECTING`, `seat:reconnect` ZADD
 - [ ] Sweeper framework (lock, interval, lag metric) + `seats` sweeper
 - [ ] Hand-off: `FORCE_DISCONNECT { HANDOFF }` closes old socket without

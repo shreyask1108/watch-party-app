@@ -20,7 +20,8 @@ the infrastructure, and CI runs on every PR. No application features.
 - [ ] `apps/party`: Spring Boot 3 / Java 21 (Gradle), `/healthz`, Flyway wired, one empty migration
 - [ ] `apps/analytics`: Go module skeleton
 - [ ] `adapters/mock/catalog.json` and `users.json` per `003-party-service.md` §10
-      (≥1 title `partyEnabled: false`, ≥1 `minAge: 18`, ≥1 subscriber, ≥1 non-subscriber)
+      (≥1 title `partyEnabled: false`, ≥1 `minAge: 18`, ≥1 subscriber, ≥1 non-subscriber,
+      ≥1 `role: ADMIN`, some users flagged `inHoldout`)
 - [ ] `infra/docker-compose.yml`: Postgres 16, Redis 7, Redpanda, all three services, web
 - [ ] `.github/workflows/ci.yml`: per-app lint, typecheck, unit tests, build
 - [ ] Update `CLAUDE.md` Conventions: stack, per-app test commands, how to run locally

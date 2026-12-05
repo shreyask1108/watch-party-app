@@ -12,7 +12,9 @@ content validation, feedback, and party finalization. Owns Postgres.
 ## 1. Authentication
 
 - `IdentityPort` (mock: `adapters/mock`) handles registration and login,
-  issuing an HS256 JWT with `sub = user_id`, 24h expiry
+  issuing an HS256 JWT with `sub = user_id`, `role = USER | ADMIN`, 24h expiry
+- `role` comes from the identity record. Registration always creates `USER`;
+  `ADMIN` accounts exist only in seed data (`users.json`)
 - Mock auth: `POST /v1/auth/register { email }` and
   `POST /v1/auth/login { email }` → `{ token, userId, displayName }`.
   No password, no OTP — this is a stub standing in for the identity service
@@ -38,7 +40,9 @@ content validation, feedback, and party finalization. Owns Postgres.
 | `POST` | `/v1/parties/{id}/join` | Claim seat, get WS ticket |
 | `POST` | `/v1/parties/{id}/invite/rotate` | Host: revoke and regenerate link |
 | `POST` | `/v1/parties/{id}/feedback` | Rating + comment |
-| `GET` | `/v1/me` | `{ userId, displayName, isSubscriber }` |
+| `GET` | `/v1/me` | `{ userId, displayName, isSubscriber, role }` |
+| `GET` | `/v1/me/parties` | Host's open parties + recently ended (§9a) |
+| `DELETE` | `/v1/parties/{id}/participants/me` | Participant leaves; seat freed immediately (§9b) |
 
 ### Internal (realtime → party, network-restricted)
 | Method | Path | Purpose |
@@ -56,7 +60,7 @@ content validation, feedback, and party finalization. Owns Postgres.
 
 Steps, in order:
 
-1. Validate JWT → `user_id`
+1. Validate JWT → `user_id`; `role == ADMIN` → `403 ADMIN_ACCOUNT`
 2. Idempotency: `GET idem:{key}` → if present and `user_id` matches, return
    stored response. Different user with same key → `422`
 3. `EntitlementPort.isSubscriber(user_id)` → false → `403 SUBSCRIPTION_REQUIRED`;
@@ -105,7 +109,7 @@ a party existed.
 { "inviteToken": "…", "deviceId": "…", "forceHandoff": false }
 ```
 
-1. JWT → `user_id`
+1. JWT → `user_id`; `role == ADMIN` → `403 ADMIN_ACCOUNT`
 2. `invite:{token}` resolves to `id` → else `403`
 3. Party status `ENDED` → `410 PARTY_ENDED` (client routes to content page)
 4. Region and age checks against the current content, if any
@@ -176,7 +180,8 @@ CREATE TABLE parties (
   invite_token    TEXT        NOT NULL UNIQUE,
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   ended_at        TIMESTAMPTZ,
-  end_reason      TEXT
+  end_reason      TEXT,
+  peak_participants SMALLINT
 );
 CREATE INDEX parties_host_active ON parties (host_user_id) WHERE ended_at IS NULL;
 CREATE INDEX parties_host_created ON parties (host_user_id, created_at);
@@ -212,6 +217,46 @@ from `IdentityPort` at read time.
 New token; `DEL invite:{old}`; `SET invite:{new}`; update row. Connected
 participants are unaffected.
 
+## 9a. My parties
+
+`GET /v1/me/parties`
+
+```json
+{ "open": [
+    { "partyId": "…", "title": "Friday night", "status": "PLAYING",
+      "content": { "id": "bbb", "title": "Big Buck Bunny", "posterUrl": "…" } | null,
+      "participantCount": 4, "capacity": 20,
+      "inviteUrl": "https://…/wp/{token}", "createdAt": "…" } ],
+  "recent": [
+    { "partyId": "…", "title": "…", "endedAt": "…", "endReason": "HOST_ENDED",
+      "peakParticipants": 6 } ] }
+```
+
+- `open`: `host_user_id = me AND ended_at IS NULL`, newest first. Uses the
+  existing `parties_host_active` index. At most 3 by the host limit
+- `participantCount` read live from Redis (`HLEN party:{pid}:members`);
+  if Redis is unavailable, return the list with `participantCount: null`
+  rather than failing the whole response
+- `recent`: last 10 ended in the past 7 days, no invite link
+- Rejoin uses the normal join endpoint with the party's current token.
+  No special path
+
+Requires adding `peak_participants SMALLINT` to `parties`, written by
+`/internal/parties/{id}/finalize`.
+
+## 9b. Leave
+
+`DELETE /v1/parties/{id}/participants/me` → `204`
+
+1. Caller is host → `409 HOST_CANNOT_LEAVE` (host ends the party instead)
+2. `release_seat.lua`: `HDEL members user_id`; `ZREM seat:reconnect pid:user_id`
+3. Publish `PRESENCE LEFT` and a targeted `FORCE_DISCONNECT { reason: LEFT }`
+   to any open socket for that user
+4. Set `participants.left_at`; Kafka `participant_left { reason: LEFT }`
+
+Idempotent: leaving a party you're not in returns `204`. The WebSocket
+`LEAVE` message calls the same Lua script.
+
 ## 10. Mock adapters
 
 `adapters/mock/` — shared seed data, loaded by both services where needed.
@@ -219,7 +264,7 @@ participants are unaffected.
 | File | Contents |
 |---|---|
 | `catalog.json` | ~8 titles: `id`, `title`, `type`, `durationMs`, `posterUrl`, `hlsUrl`, `partyEnabled`, `minAge`, `regions[]`. At least one `partyEnabled: false` and one `minAge: 18` for negative tests |
-| `users.json` | Seeded users with `isSubscriber` flags, so subscriber and non-subscriber flows are demoable without a billing system |
+| `users.json` | Seeded users with `isSubscriber` and `role`. At least: one subscriber, one non-subscriber, one `ADMIN`, and users flagged `inHoldout` for the conversion demo |
 
 Media: Blender open movies and public test HLS streams only.
 
@@ -252,3 +297,8 @@ switches on. Messages are user-presentable.
 | content validation | `partyEnabled: false` and age-restricted titles rejected with specific reasons |
 | feedback upsert | two submissions → one row, latest values |
 | no PII | schema inspection: no email/phone/name columns |
+| my parties | host with 2 open + 1 ended sees 2 in `open`, 1 in `recent`; another user's parties never appear (AC-16) |
+| my parties, Redis down | list returned with `participantCount: null` |
+| leave | participant leaves full party → seat freed → new user admitted (AC-17) |
+| host leave | `409 HOST_CANNOT_LEAVE` |
+| admin cannot participate | admin token on create or join → `403 ADMIN_ACCOUNT` |

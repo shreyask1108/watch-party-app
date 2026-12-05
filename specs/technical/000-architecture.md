@@ -46,7 +46,7 @@ Our entire relationship with video is a `content_id` and an integer position.
  └──┬───────┬──┘        └──┬─────────┬─────┘
     │       │              │         │
     ▼       ▼              ▼         ▼
- Postgres  Redis ◄─────────┘       Kafka ──► analytics consumers
+ Postgres  Redis ◄─────────┘       Kafka ──► Analytics svc (Go) ◄── admin API
            (state + pub/sub)
 ```
 
@@ -57,6 +57,7 @@ Our entire relationship with video is a `content_id` and an integer position.
 | **Redis** | Authoritative live party state, members, chat window, pub/sub, timers | Ephemeral, TTL-bound |
 | **Postgres** | Party metadata, participants, feedback, idempotency records | Durable |
 | **Kafka** | Analytics events | Durable, replayable |
+| **Analytics service** | Consumes events, builds aggregates, serves the **admin-only** metrics API | Own `analytics` schema |
 | **Web client** | UI, player, sync engine | — |
 
 ### Why two services, not one
@@ -96,6 +97,23 @@ nodes hold its members.
 durability guarantee a 500ms-stale pause event doesn't need); Socket.IO (its
 own protocol and reconnect semantics obscure the snapshot handshake we need to
 control); a chat database (chat is discarded at party end).
+
+## 4a. Roles and authorization
+
+| Role | Kind | Source of truth | Enforced by |
+|---|---|---|---|
+| `ADMIN` | Account role | JWT `role` claim, issued by `IdentityPort` | Analytics service, on every `/v1/admin/*` request |
+| `USER` | Account role | JWT `role` claim (default) | All services |
+| Host | Party role | `host_user_id` in party state | Realtime service, every host-only message; party service, host-only endpoints |
+| Participant | Party role | Membership in `party:{pid}:members` | Realtime and party services |
+
+Rules:
+- Account role and party role are independent checks. Never infer one from
+  the other
+- `ADMIN` tokens are rejected by party create and join (`403 ADMIN_ACCOUNT`):
+  staff accounts don't take part in parties
+- `/v1/admin/*` returns `403 FORBIDDEN` for any non-`ADMIN` token, and the
+  check runs server-side before any query
 
 ## 5. The state model
 
@@ -206,7 +224,7 @@ still execute and call the mock.
 | Port | Mock behaviour | Production |
 |---|---|---|
 | `CatalogPort` | Seeded JSON, ~8 CC-licensed titles with HLS URLs | Catalog service |
-| `IdentityPort` | Email-only registration, issues HS256 JWT | Identity service; we only verify tokens |
+| `IdentityPort` | Email-only registration, issues HS256 JWT with `sub` and `role` claims; admin accounts come from seed data only | Identity service; we only verify tokens |
 | `EntitlementPort` | Subscription flag from a seeded user list | Subscription/rights service |
 | `DrmPort` | Disabled — clear HLS | Party-scoped, time-boxed licences |
 
@@ -272,7 +290,7 @@ apps/
   web/                React client
   realtime/           Go realtime service
   party/              Java party service
-  analytics/          Event consumer + aggregates (demo pipeline)
+  analytics/          Event consumer, aggregates, admin metrics API
 packages/
   protocol/           Shared message schema (source of truth for all three)
 adapters/mock/        Catalog, identity, entitlement stubs + seed data

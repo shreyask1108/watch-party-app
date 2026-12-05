@@ -12,7 +12,8 @@ claim, content validation, invite rotation, and feedback.
 ## In scope
 - [ ] Ports: `IdentityPort`, `CatalogPort`, `EntitlementPort`; mock
       implementations reading `adapters/mock/*.json`; selected by `ADAPTERS=mock`
-- [ ] JWT issue (mock) and verify (production-shaped)
+- [ ] JWT issue (mock) and verify (production-shaped), with `role` claim
+- [ ] `ADMIN` tokens refused on create and join (`403 ADMIN_ACCOUNT`)
 - [ ] Flyway migration with DDL from spec §8
 - [ ] `POST /v1/parties` with every step of spec §3, in order, including
       idempotency, subscriber check, host limits, Postgres-then-Redis
@@ -22,7 +23,9 @@ claim, content validation, invite rotation, and feedback.
 - [ ] `POST /v1/parties/{id}/invite/rotate`
 - [ ] `POST /internal/content/validate`, `POST /internal/parties/{id}/finalize`
 - [ ] `POST /v1/parties/{id}/feedback`
-- [ ] `GET /v1/catalog`, `GET /v1/me`
+- [ ] `GET /v1/catalog`, `GET /v1/me` (incl. `role`)
+- [ ] `GET /v1/me/parties` (§9a), incl. `peak_participants` column migration
+- [ ] `DELETE /v1/parties/{id}/participants/me` + `release_seat.lua` (§9b)
 - [ ] Kafka producer (fire-and-forget, never blocks a request)
 - [ ] Error envelope per §11
 

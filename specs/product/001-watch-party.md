@@ -39,12 +39,18 @@ they do.
 
 ## 4. Users
 
-| Role | Who | Needs a subscription |
-|---|---|---|
-| **Host** | Creates the party, controls playback | **Yes** |
-| **Participant** | Joins via link, watches and chats | No |
+There are three kinds of people. Two are **party roles** — the same account
+can host one party and be a participant in another. One is an **account
+role** held only by Hotstar staff.
+
+| Role | Kind | Who | Can |
+|---|---|---|---|
+| **Host** | Party role | Subscriber who created the party | Control playback, pick content, end party, see their parties |
+| **Participant** | Party role | Anyone who joined via link — subscriber or not | Watch, chat, react, leave |
+| **Admin** | Account role | Hotstar employees | View feature metrics. **Nothing else** — no hosting, joining, chat access, or user identities |
 
 A party has exactly one host. Host control cannot be transferred.
+Metrics are internal: hosts and participants never see them.
 
 ## 5. User stories
 
@@ -90,6 +96,16 @@ A party has exactly one host. Host control cannot be transferred.
 - Creation returns a shareable invite link
 - Non-subscribers attempting to create see an upsell (instrumented)
 
+### FR-1a My parties
+- On login, a host sees a list of **their own parties that are still open**
+  (any status except ended), newest first
+- Each entry shows: title, content (if selected), status, participant count
+  and capacity, and the invite link
+- From the list the host can **rejoin** a party or **copy its link**
+- The list also shows the host's **10 most recently ended** parties from the
+  last 7 days, read-only, so they can see what happened
+- Participants have no such list; they get back in through the invite link
+
 ### FR-2 Invite links
 - One link per party, **reusable** by anyone, any number of times
 - Opaque, non-guessable token — not the party ID
@@ -103,6 +119,8 @@ A party has exactly one host. Host control cannot be transferred.
 - Joining is permitted at any point while the party is live
 - Capacity is enforced atomically; seats are keyed on user, not connection
 - One account occupies one seat; a second device prompts for hand-off
+- A participant can **leave** explicitly; their seat is freed immediately.
+  The host cannot leave — the host ends the party instead
 - A participant who disconnects keeps their seat for **60 seconds** in a
   `RECONNECTING` state before it is released
 
@@ -155,6 +173,18 @@ A party has exactly one host. Host control cannot be transferred.
 - A user's party session follows them across devices via explicit hand-off
 - The user is asked to confirm before the session moves
 
+### FR-11 Admin metrics dashboard
+- Hotstar staff with the **admin** account role can view a metrics dashboard
+- Only admins can reach the dashboard or its data. Hosts and participants
+  are refused, even if they call the API directly
+- The dashboard shows the success metrics in §9: overview, trends over time,
+  invite and blocked-creator funnels, conversion lift against the holdout,
+  and feedback comments
+- Admins see **aggregates only** — never who a user is, never email, never
+  chat. Feedback comments are shown without the author's identity
+- Every admin data request is recorded in an audit log
+- Admin accounts cannot host or join parties
+
 ## 7. Content
 
 - **VOD only.** Live streaming is explicitly out of scope for this release
@@ -185,8 +215,14 @@ A party has exactly one host. Host control cannot be transferred.
 | AC-13 | Second-device login prompts for hand-off; confirming moves the session and leaves seat count unchanged |
 | AC-14 | Content finishing leaves the party open with chat active |
 | AC-15 | A node restart does not end any party; clients reconnect and resync |
+| AC-16 | A host who logs in again sees each of their open parties and can rejoin one or copy its link |
+| AC-17 | A participant who leaves frees their seat immediately; a full party can then admit someone new |
+| AC-18 | A non-admin calling any metrics API receives a refusal; an admin receives data |
+| AC-19 | No metrics response contains an email, display name, or chat text |
 
 ## 9. Success metrics
+
+These are visible only to admins (FR-11).
 
 ### Primary
 | Metric | Definition |
@@ -246,6 +282,9 @@ No open questions remain. Changes from here require a spec revision.
 | Chat discarded at party end | No durable storage cost, no moderation liability, no retention policy for data nobody reads |
 | Content end does not end the party | Post-film conversation is a feature, not an edge case |
 | Login required to join | A durable `user_id` is a prerequisite for conversion attribution |
+| Admin is an account role, separate from host/participant | Staff analytics access must not depend on, or grant, any party capability |
+| Admins see aggregates only | Metrics are for judging the feature, not for looking up individuals |
+| No scheduling in v1 | Parties start when created; the host's party list covers getting back in |
 | Returning host keeps full seek authority | Host owns the timeline; a rewind after reconnect is an ordinary seek, not a special case |
 | 60s participant seat hold | A lift ride should not cost a seat in a capacity-capped party |
 | 720p participant cap | Prevents a party being a route to free premium-quality playback |

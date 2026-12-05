@@ -15,11 +15,15 @@ another browser, and watch in sync with host controls.
       honours `RECONNECT_HINT`, re-runs join on reconnect
 - [ ] Wire `WsClient` → `SyncEngine` → `HlsPlayerAdapter`
 - [ ] Zustand store subscribing to engine `SyncView` and party data
-- [ ] Screens: login (email), home (create party), catalog picker,
+- [ ] Screens: login (email), home (create party **and the host's party
+      list** — open parties with rejoin and copy-link, recent ended below),
+      catalog picker,
       invite preview (unauthenticated), party room
 - [ ] Party room: player, host controls (play/pause/seek, debounced seek bar),
       participant list, invite link copy, capacity display
 - [ ] Participant view: no controls; capabilities from snapshot `you.isHost`
+- [ ] Participant "Leave party" button (REST leave); host sees "End party" instead
+- [ ] Admin accounts: no party UI; redirected to `/admin` placeholder
 - [ ] Non-subscriber "Create party" → upsell screen
 - [ ] Error handling for `PARTY_FULL`, `PARTY_ENDED`, `DEVICE_CONFLICT`
       (prompt + retry with `forceHandoff`)
