@@ -140,6 +140,18 @@ export class DriftRecorder {
         appliedAfterMs: w.appliedAfterMs,
         maxSpreadMs: Math.round(w.maxSpreadMs),
       })),
+      // Every sample over 300ms, placed relative to the last command, so a
+      // failure says when and which participant was off.
+      excursions: this.samples
+        .filter((x) => x.spreadMs > 300)
+        .map((x) => {
+          const last = this.windows.filter((w) => w.startedAt <= x.at).at(-1);
+          return {
+            spreadMs: Math.round(x.spreadMs),
+            after: last ? `${last.label} +${Math.round(x.at - last.startedAt)}ms` : 'start',
+            positions: x.positions.map(Math.round),
+          };
+        }),
     };
   }
 }

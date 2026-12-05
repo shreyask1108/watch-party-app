@@ -40,8 +40,21 @@ export async function joinParty(
 ): Promise<Member> {
   const context = await signIn(browser, user, deviceId);
   const page = await context.newPage();
+  await throttleCpu(page);
   await enterRoom(page, inviteToken);
   return { user, context, page };
+}
+
+/**
+ * `E2E_CPU_THROTTLE=4` slows each participant's CPU fourfold (Chrome's
+ * DevTools CPU throttling), to approximate a loaded CI runner on a fast
+ * machine. Off by default.
+ */
+async function throttleCpu(page: Page): Promise<void> {
+  const rate = Number(process.env.E2E_CPU_THROTTLE ?? 1);
+  if (rate <= 1) return;
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate });
 }
 
 /** Invite page with `?join=1` joins straight away, then lands in the room. */
