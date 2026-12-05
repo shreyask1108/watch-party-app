@@ -1,0 +1,1 @@
+[{ "type": "ERROR", "code": "NOT_HOST", "message": "Only the host can do that" }, { "type": "ERROR", "code": "RATE_LIMITED", "message": "Slow down", "ref": "7" }]

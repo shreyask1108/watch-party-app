@@ -1,0 +1,1 @@
+[{ "type": "PRESENCE", "event": "UPDATED", "participant": { "userId": "u_kabir", "displayName": "Kabir", "isHost": false, "muted": false, "presence": "CONNECTED", "ready": true } }]

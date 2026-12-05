@@ -1,0 +1,33 @@
+[
+  {
+    "type": "SNAPSHOT",
+    "state": {
+      "status": "LOBBY", "contentId": null, "durationMs": 0, "positionMs": 0,
+      "anchorAt": 1733380000000, "seq": 0, "hostUserId": "u_asha", "capacity": 20,
+      "hostAbsentSince": null, "graceDeadline": null, "positionAtHostDisconnect": null
+    },
+    "participants": [],
+    "chat": [],
+    "serverTime": 1733380000123,
+    "you": { "userId": "u_asha", "isHost": true },
+    "content": null
+  },
+  {
+    "type": "SNAPSHOT",
+    "state": {
+      "status": "PLAYING", "contentId": "bbb", "durationMs": 634566, "positionMs": 120000,
+      "anchorAt": 1733380000000, "seq": 12, "hostUserId": "u_asha", "capacity": 20,
+      "hostAbsentSince": 1733380001000, "graceDeadline": 1733380301000, "positionAtHostDisconnect": 121000
+    },
+    "participants": [
+      { "userId": "u_asha", "displayName": "Asha", "isHost": true, "muted": false, "presence": "RECONNECTING", "ready": true },
+      { "userId": "u_kabir", "displayName": "Kabir", "isHost": false, "muted": true, "presence": "BUFFERING", "ready": false }
+    ],
+    "chat": [
+      { "msgId": "7261548162536448", "clientMsgId": "c-01", "userId": "u_kabir", "displayName": "Kabir", "text": "hi", "serverTs": 1733380000050 }
+    ],
+    "serverTime": 1733380002000,
+    "you": { "userId": "u_kabir", "isHost": false },
+    "content": { "id": "bbb", "title": "Big Buck Bunny", "durationMs": 634566, "posterUrl": "https://example.test/bbb.jpg", "playbackUrl": "https://example.test/bbb.m3u8" }
+  }
+]

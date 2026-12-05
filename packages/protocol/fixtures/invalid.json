@@ -1,0 +1,11 @@
+[
+  {"why": "unknown message type", "message": {"type": "NOPE"}},
+  {"why": "reaction sent as emoji, not ReactionId", "message": {"type": "REACTION", "reaction": "❤️"}},
+  {"why": "STATUS state outside enum", "message": {"type": "STATUS", "state": "PAUSED"}},
+  {"why": "missing required field", "message": {"type": "PING"}},
+  {"why": "unknown extra field", "message": {"type": "LEAVE", "extra": 1}},
+  {"why": "non-integer position", "message": {"type": "CMD", "action": "SEEK", "positionMs": 1.5, "clientSeq": 1}},
+  {"why": "FORCE_DISCONNECT reason outside enum", "message": {"type": "FORCE_DISCONNECT", "reason": "BANNED"}},
+  {"why": "Participant leaks subscription status", "message": {"type": "PRESENCE", "event": "JOINED", "participant": {"userId": "u", "displayName": "U", "isHost": false, "muted": false, "presence": "CONNECTED", "ready": false, "isSubscriber": true}}},
+  {"why": "REACTIONS counts keyed by unknown reaction", "message": {"type": "REACTIONS", "counts": {"thumbs": 1}, "windowMs": 400}}
+]
