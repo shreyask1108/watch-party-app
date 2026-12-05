@@ -50,9 +50,18 @@ services:
       DATABASE_URL: jdbc:postgresql://postgres:5432/watchparty
       DATABASE_USER: watchparty
       DATABASE_PASSWORD: watchparty
+      REDIS_URL: redis://redis:6379
+      KAFKA_BROKERS: redpanda:9092
+      ADAPTERS: mock
+      MOCK_DATA_DIR: /app/mock
+      PUBLIC_WEB_URL: http://localhost:5173
+      PUBLIC_WS_URL: ws://localhost:8081/ws
+    volumes: ["../adapters/mock:/app/mock:ro"]
     ports: ["8080:8080"]
     depends_on:
       postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      redpanda: { condition: service_healthy }
 
   realtime:
     build: ../apps/realtime
