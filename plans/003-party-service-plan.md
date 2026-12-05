@@ -48,13 +48,18 @@ on them:
 - `/internal/content/validate` writes `content_id` back to the row (003 §6)
 - Full error-code table (003 §11)
 
-Three clarifications made during implementation and **flagged for review in
-the PR** (not separately approved):
+Three clarifications made during implementation, flagged in the PR and
+then approved by the user:
 - §5 step 6 said "update `rejoined_at`", but the §8 DDL has no such column.
   A rejoin now clears `left_at` instead
 - 000 §6: `{pid}` is a literal hash tag in party-scoped keys
   (`party:{1234}:state`) and a placeholder elsewhere (`invite:<token>`)
 - 003 §11: `NOT_FOUND` also covers an unknown party on `validate`
+
+Approved during PR review, before merge:
+- `feedback_submitted` carries `comment` (trimmed text or `null`), per 004 §3,
+  replacing `hasComment` (003 §7)
+- `GET /v1/catalog` response shape written into the spec (003 §9c)
 
 ## Tests
 All rows of spec §12, using Testcontainers for Postgres and Redis.

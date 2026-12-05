@@ -49,7 +49,16 @@ class AccountIT extends IntegrationTest {
         .doesNotContain("elephants-dream", "dark-truths");
     List<String> teen = ids(api.get("/v1/catalog", api.login(TEEN)).body());
     assertThat(teen).contains("bbb", "sintel").doesNotContain("tears-of-steel"); // 13+ ok, 18+ not
-    assertThat(api.get("/v1/catalog", api.login(ASHA)).body().get("nextCursor").isNull()).isTrue();
+    JsonNode page = api.get("/v1/catalog", api.login(ASHA)).body();
+    assertThat(page.get("nextCursor").isNull()).isTrue();
+    JsonNode bbb = page.get("items").get(0);
+    assertThat(bbb.get("id").asText()).isEqualTo("bbb");
+    assertThat(bbb.get("title").asText()).isEqualTo("Big Buck Bunny");
+    assertThat(bbb.get("durationMs").asLong()).isEqualTo(634584);
+    assertThat(bbb.get("posterUrl").asText()).startsWith("https://");
+    assertThat(bbb.has("playbackUrl")).isFalse();
+    assertThat(api.get("/v1/catalog?cursor=nope", api.login(ASHA)).code())
+        .isEqualTo("VALIDATION_FAILED");
     assertThat(api.get("/v1/catalog", null).status()).isEqualTo(401);
   }
 

@@ -8,6 +8,7 @@ import com.watchparty.party.events.EventPublisher;
 import com.watchparty.party.live.LiveParty;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.Map;
 import org.springframework.stereotype.Service;
 
@@ -45,13 +46,17 @@ public class FeedbackService {
     }
     String text = comment == null || comment.isBlank() ? null : comment.strip();
     participants.upsertFeedback(partyId, caller.userId(), rating, text);
+    // Free text addressed to Hotstar (004-analytics.md §3), not chat.
+    Map<String, Object> props = new HashMap<>();
+    props.put("rating", rating);
+    props.put("comment", text);
     events.publish(
         new Event(
             Event.INTERACTION,
             "feedback_submitted",
             partyId,
             caller.userId(),
-            Map.of("rating", rating, "hasComment", text != null)));
+            props));
   }
 
   /** CONTENT_ENDED, or within 1h of ENDED. */

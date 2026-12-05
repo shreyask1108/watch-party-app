@@ -26,8 +26,10 @@ class FeedbackIT extends IntegrationTest {
     Map<String, Object> row = jdbc.queryForMap("SELECT * FROM feedback WHERE party_id = ?", p.id());
     assertThat(row).containsEntry("rating", 5).containsEntry("comment", null);
     assertThat(jdbc.queryForObject("SELECT count(*) FROM feedback", Integer.class)).isOne();
-    assertThat(events().ofType("feedback_submitted")).extracting(e -> e.props().get("hasComment"))
-        .containsExactly(true, false);
+    assertThat(events().ofType("feedback_submitted")).extracting(e -> e.props().get("comment"))
+        .containsExactly("lagged", null);
+    assertThat(events().ofType("feedback_submitted")).extracting(e -> e.props().get("rating"))
+        .containsExactly(2, 5);
   }
 
   @Test
