@@ -1,6 +1,6 @@
 # Plan 009 — Feedback, CTA, Analytics
 
-**Status:** Approved
+**Status:** Done
 **Implements:** `specs/technical/004-analytics.md`; product FR-9, FR-11, §9;
 AC-18, AC-19
 **Branch:** `feat/009-feedback-analytics`
@@ -139,3 +139,12 @@ recorded here as implementation detail.
 ## Gaps found
 - Closed in this PR: the web's `ABANDONED` copy (plan 008 follow-up) and
   the party service connecting as the Postgres superuser
+
+## Done
+All in-scope items shipped; CI green on PR #9 at `e697a4b`, including the
+compose job's check that the party service connects as its least-privilege
+role and is refused on `analytics`. "Done when" verified on the local stack:
+a non-subscriber joined and subscribed, and the admin API showed the
+attributed conversion, the funnel counts and the lift against a holdout
+user's conversion (insufficient sample, as expected with one user per
+arm); a host calling `/v1/admin/metrics/overview` got `403 FORBIDDEN`.
