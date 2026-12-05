@@ -1,6 +1,6 @@
 # 001 — Sync Engine (client)
 
-**Status:** Draft
+**Status:** Approved
 **Implements:** product spec FR-4, FR-5; AC-1, AC-2, AC-3
 **Location:** `apps/web/src/sync/`
 

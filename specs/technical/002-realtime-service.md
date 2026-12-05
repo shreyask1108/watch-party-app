@@ -1,6 +1,6 @@
 # 002 — Realtime Service
 
-**Status:** Draft
+**Status:** Approved
 **Implements:** product spec FR-3 (connection), FR-4, FR-6, FR-7, FR-8, FR-10;
 AC-1, AC-4–AC-8, AC-13–AC-15
 **Location:** `apps/realtime/` (Go)

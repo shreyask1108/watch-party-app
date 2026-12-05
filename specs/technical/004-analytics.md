@@ -1,6 +1,6 @@
 # 004 — Analytics and Metrics
 
-**Status:** Draft
+**Status:** Approved
 **Implements:** product spec §9 (success metrics), FR-9
 **Location:** event production in `apps/party/`, `apps/realtime/`;
 consumer in `apps/analytics/`

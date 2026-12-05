@@ -1,6 +1,6 @@
 # 000 — Architecture
 
-**Status:** Draft
+**Status:** Approved
 **Implements:** `specs/product/001-watch-party.md`
 **Created:** 2026-12-05
 

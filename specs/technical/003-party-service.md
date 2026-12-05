@@ -1,6 +1,6 @@
 # 003 — Party Service
 
-**Status:** Draft
+**Status:** Approved
 **Implements:** product spec FR-1, FR-2, FR-3, FR-9; AC-9–AC-13
 **Location:** `apps/party/` (Java 21, Spring Boot 3)
 

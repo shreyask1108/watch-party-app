@@ -39,11 +39,35 @@ the source of truth, not any code that may exist.
 - `specs/product/` describes *what* and *why* in plain language a
   non-engineer could review. `specs/technical/` describes *how*.
 - Markdown only at the specs/plans layer — no code lives there.
-- Tech stack, coding style, and test commands are intentionally **not**
-  specified yet. This file stays stack-agnostic until the first technical
-  spec (`specs/technical/000-architecture.md`) makes that decision — update
-  this section once it does.
+- Stack (decided in `specs/technical/000-architecture.md` §4):
+  web = React 18 + TypeScript + Vite; realtime = Go; party = Java 21 +
+  Spring Boot 3; Redis 7, Postgres 16, Redpanda (Kafka API) locally.
+- Shared message protocol lives in `packages/protocol/` and is the single
+  source of truth for all three apps.
+- External dependencies (catalog, identity, entitlement, DRM) are mocked
+  behind ports in `adapters/mock/`. Stub at the boundary, never inside
+  logic — no `if (DEMO)` branches.
+- Per-app test commands: added to this file by plan 001.
+
+## Implementing a plan
+When asked to implement `plans/NNN-*.md`:
+1. Read the plan and every spec it references before writing code.
+2. Work on the plan's branch. Create it from up-to-date `main`.
+3. Implement **only** that plan's "In scope" items. Anything else — even if
+   obviously needed later — is out of scope.
+4. Write tests alongside code, not after. Tests assert the behaviour stated
+   in the spec, not whatever the code happens to do.
+5. Tick the plan's checkboxes as items are completed, and commit the plan
+   file with the work.
+6. If the spec is wrong, ambiguous, or missing something, **stop and say
+   so**. Update the spec (with the user's approval) before changing the
+   design in code.
+7. Commit in logical units with conventional prefixes (`feat:`, `fix:`,
+   `test:`, `docs:`, `chore:`). Push the branch and open a PR to `main`
+   with a summary and how to verify.
+8. A plan is done only when its "Done when" criteria are met and CI is green.
 
 ## Status
-Project is in the specification phase. No application code has been written
-yet. `specs/`, `plans/`, and `tests/` directories exist as scaffolding only.
+Product spec 001 and technical specs 000–004 are approved. Plans 001–011
+are approved. Implementation starts with `plans/001-scaffold-plan.md`;
+see `plans/README.md` for build order.
