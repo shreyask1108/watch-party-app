@@ -1,0 +1,185 @@
+import type { Content, Participant, PartyState } from '@watch-party/protocol';
+import { cleanup, fireEvent, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { initialRoom, type RoomState } from '../../store/room';
+import { RoomView, type RoomActions } from '../room/RoomView';
+import { fakeApi, renderWithRouter, resetStores } from './helpers';
+
+afterEach(cleanup);
+beforeEach(() => resetStores());
+
+const bbb: Content = { id: 'bbb', title: 'Big Buck Bunny', durationMs: 600_000, posterUrl: 'https://p/bbb.jpg' };
+const state = (status: PartyState['status'], over: Partial<PartyState> = {}): PartyState => ({
+  status, contentId: status === 'LOBBY' ? null : 'bbb', durationMs: 600_000, positionMs: 0, anchorAt: 0, seq: 4,
+  hostUserId: 'u_asha', capacity: 8, hostAbsentSince: null, graceDeadline: null, positionAtHostDisconnect: null, ...over,
+});
+const asha: Participant = { userId: 'u_asha', displayName: 'Asha', isHost: true, muted: false, presence: 'CONNECTED', ready: true };
+const kabir: Participant = { userId: 'u_kabir', displayName: 'Kabir', isHost: false, muted: false, presence: 'CONNECTED', ready: false };
+const ravi: Participant = { userId: 'u_ravi', displayName: 'Ravi', isHost: false, muted: false, presence: 'BUFFERING', ready: false };
+
+function room(isHost: boolean, s: PartyState, over: Partial<RoomState> = {}): RoomState {
+  return {
+    ...initialRoom,
+    phase: 'live',
+    connection: 'open',
+    you: { userId: isHost ? 'u_asha' : 'u_kabir', isHost },
+    state: s,
+    participants: [asha, kabir, ravi],
+    content: s.status === 'LOBBY' ? null : bbb,
+    view: { status: s.status, buffering: false, driftMs: 42, offsetMs: -7, struggling: false },
+    lastSeq: s.seq,
+    ...over,
+  };
+}
+
+function actions(): RoomActions {
+  return {
+    play: vi.fn(), pause: vi.fn(), seek: vi.fn(), selectContent: vi.fn(), endParty: vi.fn(), leave: vi.fn(),
+    takeOver: vi.fn(), dismissNotice: vi.fn(), unmute: vi.fn(), retryPlayback: vi.fn(), selectAudio: vi.fn(),
+    selectSubtitle: vi.fn(),
+  };
+}
+
+function show(r: RoomState, a = actions(), media = { positionMs: 30_000, durationMs: 600_000, autoplayMuted: false }) {
+  renderWithRouter(
+    <RoomView
+      room={r}
+      partyTitle="Friday night"
+      inviteUrl="http://x/wp/tok"
+      media={media}
+      tracks={{ audio: [], subtitles: [], audioId: -1, subtitleId: -1 }}
+      player={<div data-testid="video" />}
+      actions={a}
+    />,
+    fakeApi(),
+  );
+  return a;
+}
+
+describe('role rendering (005 §8.2)', () => {
+  it('the host gets transport controls and End party', () => {
+    const a = show(room(true, state('PLAYING')));
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy();
+    expect(screen.getByRole('slider', { name: 'Seek' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Back 10 seconds' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'End party' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Leave party' })).toBeNull();
+    expect(screen.getByText("You're hosting")).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    expect(a.pause).toHaveBeenCalled();
+  });
+
+  it('a participant gets no controls at all, a pill, and Leave party', () => {
+    show(room(false, state('PLAYING')));
+    expect(screen.queryByRole('group', { name: 'Playback controls' })).toBeNull();
+    expect(screen.queryByRole('slider')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^(Play|Pause)/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'End party' })).toBeNull();
+    expect(screen.getByText('Only Asha controls playback')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Leave party' })).toBeTruthy();
+  });
+
+  it('host-ness comes only from the snapshot you.isHost, not the hostUserId field', () => {
+    // you.userId matches hostUserId but the server says not host: no controls.
+    show(room(false, state('PLAYING'), { you: { userId: 'u_asha', isHost: false } }));
+    expect(screen.queryByRole('slider')).toBeNull();
+  });
+});
+
+describe('status transitions (005 §8.3–8.7)', () => {
+  it('LOBBY: host picks from the catalog; participant waits', async () => {
+    const a = show(room(true, state('LOBBY')));
+    fireEvent.click(await screen.findByRole('button', { name: /Sintel/ }));
+    expect(a.selectContent).toHaveBeenCalledWith('sintel');
+    cleanup();
+    show(room(false, state('LOBBY')));
+    expect(screen.getByText('Waiting for Asha to choose something to watch')).toBeTruthy();
+    expect(screen.queryByText('Choose what to watch')).toBeNull();
+  });
+
+  it('LOBBY shows presence, not readiness', () => {
+    show(room(false, state('LOBBY')));
+    const people = screen.getByRole('region', { name: 'People' });
+    expect(within(people).getAllByText('Here')).toHaveLength(2);
+    expect(within(people).getByText('Buffering…')).toBeTruthy();
+    expect(within(people).queryByText('Ready')).toBeNull();
+  });
+
+  it('READY: poster and title, "Play for everyone" with a hint, ready count from Participant.ready', () => {
+    const a = show(room(true, state('READY')));
+    expect(screen.getByRole('heading', { name: 'Big Buck Bunny' })).toBeTruthy();
+    expect(screen.getByLabelText('Ready count').textContent).toBe('1 of 3 ready');
+    const play = screen.getByRole('button', { name: 'Play for everyone' });
+    expect((play as HTMLButtonElement).disabled).toBe(false);
+    expect(play.getAttribute('title')).toBe('1 of 3 have buffered — starting now, the rest join already in sync');
+    fireEvent.click(play);
+    expect(a.play).toHaveBeenCalled();
+  });
+
+  it('PLAYING: sync pill shows own drift; overlay gone', () => {
+    show(room(false, state('PLAYING')));
+    expect(screen.getByText('In sync · 42 ms')).toBeTruthy();
+    expect(screen.queryByText(/Waiting for/)).toBeNull();
+  });
+
+  it('CONTENT_ENDED: party stays open; host can pick again', () => {
+    show(room(true, state('CONTENT_ENDED')));
+    expect(screen.getByText(/That's the end — you can pick something else/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Pick something else' }));
+    expect(screen.getByText('Choose what to watch')).toBeTruthy();
+    cleanup();
+    show(room(false, state('CONTENT_ENDED')));
+    expect(screen.getByText(/That's the end — Asha can pick something else/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Pick something else' })).toBeNull();
+  });
+
+  it('a refused title shows its reason next to that title', async () => {
+    show(room(true, state('LOBBY'), { contentError: { contentId: 'sintel', message: "That title isn't available in your region." } }));
+    expect(await screen.findByText("That title isn't available in your region.")).toBeTruthy();
+  });
+});
+
+describe('host seek (001 §11)', () => {
+  it('sends SEEK on release, not during the drag', () => {
+    const a = show(room(true, state('PAUSED')));
+    const bar = screen.getByRole('slider', { name: 'Seek' });
+    fireEvent.change(bar, { target: { value: '120000' } });
+    fireEvent.change(bar, { target: { value: '240000' } });
+    expect(a.seek).not.toHaveBeenCalled();
+    fireEvent.pointerUp(bar);
+    expect(a.seek).toHaveBeenCalledTimes(1);
+    expect(a.seek).toHaveBeenCalledWith(240_000);
+  });
+
+  it('±10s skips from the current position', () => {
+    const a = show(room(true, state('PAUSED')));
+    fireEvent.click(screen.getByRole('button', { name: 'Forward 10 seconds' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back 10 seconds' }));
+    expect(a.seek).toHaveBeenNthCalledWith(1, 40_000);
+    expect(a.seek).toHaveBeenNthCalledWith(2, 20_000);
+  });
+});
+
+describe('debug overlay and prompts', () => {
+  it('shows drift, offset and seq when toggled', () => {
+    show(room(false, state('PLAYING', { seq: 17 })));
+    fireEvent.click(screen.getByRole('button', { name: 'Debug' }));
+    const debug = screen.getByLabelText('Debug');
+    expect(debug.textContent).toContain('42 ms');
+    expect(debug.textContent).toContain('-7 ms');
+    expect(debug.textContent).toContain('17');
+  });
+
+  it('device conflict prompts and continues here on confirm', () => {
+    const a = show(room(false, state('PLAYING'), { phase: 'conflict', conflictLabel: 'Safari on iOS' }));
+    expect(screen.getByRole('dialog').textContent).toContain("You're watching on Safari on iOS — continue here?");
+    fireEvent.click(screen.getByRole('button', { name: 'Continue here' }));
+    expect(a.takeOver).toHaveBeenCalled();
+  });
+
+  it('autoplay fell back to muted: offer unmute', () => {
+    const a = show(room(false, state('PLAYING')), actions(), { positionMs: 0, durationMs: 1, autoplayMuted: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Tap to unmute' }));
+    expect(a.unmute).toHaveBeenCalled();
+  });
+});

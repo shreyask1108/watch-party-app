@@ -4,7 +4,9 @@ import { defineConfig } from 'vite';
 
 export default defineConfig({
   plugins: [react()],
-  server: { port: 5173 },
+  // The party API is same-origin under /v1 (nginx does the same in the image),
+  // so the browser never makes a cross-origin call. Internal routes aren't proxied.
+  server: { port: 5173, proxy: { '/v1': 'http://localhost:8080' } },
   test: {
     environment: 'jsdom',
     coverage: {
