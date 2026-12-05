@@ -6,18 +6,18 @@
 **Depends on:** 004, 005
 
 ## In scope
-- [ ] Server chat path, all steps in §5: mute check, token bucket, code-point
+- [x] Server chat path, all steps in §5: mute check, token bucket, code-point
       length cap, dedup, Snowflake `msgId`, RPUSH/LTRIM, PUBLISH, metadata-only event
-- [ ] Last 50 messages in `SNAPSHOT`
-- [ ] `GET /v1/parties/{id}/chat?before=&limit=50` (members only)
-- [ ] Reactions: 400ms node-level batching, 8 `ReactionId`s (spec 002 §1.3), 10/s per user;
+- [x] Last 50 messages in `SNAPSHOT`
+- [x] `GET /v1/parties/{id}/chat?before=&limit=50` (members only)
+- [x] Reactions: 400ms node-level batching, 8 `ReactionId`s (spec 002 §1.3), 10/s per user;
       client maps IDs to glyphs
-- [ ] Host `MUTE` and `KICK` (kick uses `FORCE_DISCONNECT { KICKED }` and
+- [x] Host `MUTE` and `KICK` (kick uses `FORCE_DISCONNECT { KICKED }` and
       releases the seat)
-- [ ] Client: chat panel, optimistic send matched on `clientMsgId`,
+- [x] Client: chat panel, optimistic send matched on `clientMsgId`,
       "load more", reaction bar and floating reaction animation
-- [ ] Client buffers inbound chat until snapshot is applied, merges by `msgId`
-- [ ] Render text escaped; never as HTML
+- [x] Client buffers inbound chat until snapshot is applied, merges by `msgId`
+- [x] Render text escaped; never as HTML
 
 ## Spec changes made before implementation
 Approved by the user at the start of this plan:
@@ -37,6 +37,11 @@ Clarified in the spec where it was silent:
   (002 §5)
 - `chat_sent` is published by realtime through its own Kafka producer
 - Host moderation controls in the room (005 §8.2, §9)
+
+Known gap, carried from plan 005 (005 §8b): a host sees someone who joined
+after them only after their next snapshot (refresh or reconnect), so they
+can't moderate that person until then. Plan 007's `PRESENCE JOINED` closes
+it.
 
 ## Tests
 Spec §12: chat order across nodes, dedup. Plus: rate limit, code-point cap
