@@ -325,9 +325,11 @@ type PongMessage struct {
 	ServerTime int64       `json:"serverTime"`
 }
 
+// StateMessage carries content too: every STATE is enough to render (002 §1.3).
 type StateMessage struct {
-	Type  MessageType `json:"type"`
-	State PartyState  `json:"state"`
+	Type    MessageType `json:"type"`
+	State   PartyState  `json:"state"`
+	Content *Content    `json:"content"`
 }
 
 // ChatBroadcastMessage is the server CHAT: ChatMessage plus type.

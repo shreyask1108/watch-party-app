@@ -5,6 +5,16 @@
       "status": "PAUSED", "contentId": "bbb", "durationMs": 634566, "positionMs": 0,
       "anchorAt": 1733380000000, "seq": 3, "hostUserId": "u_asha", "capacity": 2,
       "hostAbsentSince": null, "graceDeadline": null, "positionAtHostDisconnect": null
-    }
+    },
+    "content": { "id": "bbb", "title": "Big Buck Bunny", "durationMs": 634566, "posterUrl": "https://example.test/bbb.jpg" }
+  },
+  {
+    "type": "STATE",
+    "state": {
+      "status": "LOBBY", "contentId": null, "durationMs": 0, "positionMs": 0,
+      "anchorAt": 0, "seq": 1, "hostUserId": "u_asha", "capacity": 2,
+      "hostAbsentSince": null, "graceDeadline": null, "positionAtHostDisconnect": null
+    },
+    "content": null
   }
 ]

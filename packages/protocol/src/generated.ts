@@ -200,6 +200,10 @@ export interface PongMessage {
 export interface StateMessage {
   type: 'STATE';
   state: PartyState;
+  /**
+   * Current title's metadata; null in LOBBY. Every STATE carries it (002 §1.3).
+   */
+  content: Content | null;
 }
 /**
  * Server CHAT: the fields of ChatMessage plus type.
