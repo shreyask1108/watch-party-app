@@ -39,12 +39,19 @@ interface Clock {
   now(): number;                       // local epoch ms
 }
 
+interface Scheduler {                  // timers are injected like time
+  setTimeout(cb: () => void, ms: number): TimerHandle;
+  clearTimeout(handle: TimerHandle): void;
+}
+
 interface PlayerPort {
+  load(playbackUrl: string): Promise<void>;  // replace the current source
   currentTimeMs(): number;
   seek(ms: number): void;
   play(): Promise<void>;
   pause(): void;
   setPlaybackRate(rate: number): void;
+  setMaxHeight(px: number | null): void;     // rendition cap; null = none
   bufferedAheadMs(atMs: number): number;   // contiguous buffer from atMs
   onStall(cb: () => void): Unsubscribe;
   onCanPlay(cb: () => void): Unsubscribe;
@@ -59,6 +66,23 @@ interface PartyState {
   seq: number;
 }
 ```
+
+`FakeClock` implements both `Clock` and `Scheduler`; advancing it fires due
+timers in order.
+
+The engine is constructed with its collaborators injected:
+
+| Dependency | Purpose |
+|---|---|
+| `clock`, `scheduler` | Time and timers |
+| `player` | `PlayerPort` |
+| `clockSync` | `serverNow()`, single-sample re-sync (§4) |
+| `send(msg)` | Outbound `STATUS` and `CMD` messages |
+| `resolveSource(contentId)` | `Promise<playbackUrl>`. Integration resolves it (snapshot `content`, catalog lookup); the engine never builds URLs |
+| `baseMaxHeight` | Rendition cap: `720` for participants, `null` for the host (product spec §7) |
+
+The engine receives server messages through method calls; it owns no
+socket.
 
 ## 4. Clock synchronization
 
@@ -104,7 +128,7 @@ else:
   apply immediately:
     PAUSED  → player.pause(); seek(derivePosition) if |drift| > 150ms
     PLAYING → seek if |drift| > 2000ms, then player.play()
-    content_id changed → load new source, run join acquisition (§8)
+    content_id changed → resolveSource, player.load, run join acquisition (§8)
 ```
 
 Full-state messages make the protocol loss-tolerant: a dropped message is
@@ -138,7 +162,8 @@ single source.
 The naive "compute position, seek, play" lands the joiner behind by however
 long buffering and licence fetch took.
 
-On loading new content (join or `SELECT_CONTENT`), send `STATUS LOADING`.
+On loading new content (join or `SELECT_CONTENT`), send `STATUS LOADING`,
+then `player.load(await resolveSource(contentId))`.
 
 **Phase 1 — optimistic:**
 ```
@@ -184,16 +209,36 @@ indefinitely and never watch a frame.
 | Guard | Rule |
 |---|---|
 | Safe buffer | Never seek-to-resume until ≥3000ms is buffered at the target |
-| Quality floor | After **3 stalls in 60s**, emit `QUALITY_FLOOR_REQUEST` so the adapter pins a lower rendition for 120s |
+| Quality floor | After **3 stalls in 60s**, apply a floor cap of **480p** for **120s** (see below) |
 | Give up | After **30s** of continuous failed recovery, stop retrying, show "connection struggling", keep chat active. Retry on user action or after 30s |
+
+### Rendition cap
+
+The engine owns two limits and always calls `player.setMaxHeight` with the
+lower of the two (`null` counts as unlimited):
+
+- `baseCap`: `baseMaxHeight` from construction — 720 for participants,
+  `null` for the host (product spec §7)
+- `floorCap`: 480 while the death-spiral floor is active, else `null`
+
+The 120s floor timer lives in the engine on the injected `Scheduler`. When
+it expires the engine restores `baseCap` — never `null` for a participant.
 
 ## 11. Host optimistic UI
 
 When the local user is host and taps play/pause/seek:
-1. Apply locally immediately (UI responsiveness)
-2. Send the command
-3. The broadcast `STATE` with the new `seq` reconciles. If the server
-   rejected the command, the next state reverts the local player
+1. Apply to the **player** immediately (UI responsiveness). The engine's
+   held authoritative state is not changed
+2. Send `CMD` with a fresh `clientSeq`; the command is now *pending*
+3. While a command is pending the correction loop is suspended, so it does
+   not undo the optimistic apply
+4. A `STATE` with a newer `seq` reconciles and clears the pending command
+5. Rejection: a rejected command does not bump `seq`, and the 10s
+   republish (`002` §4) carries the same `seq`, so the §6 guard would
+   discard it. Instead, `ERROR` with `ref = clientSeq` calls
+   `commandRejected(clientSeq)`, which clears the pending command and
+   re-applies the held state to the player. If neither a newer `STATE` nor
+   a rejection arrives within **3000ms**, the engine does the same
 
 The host's player has no privileged clock.
 
@@ -234,9 +279,10 @@ All unit tests run against `FakeClock` + `FakePlayer`.
 | paused join | lands on `positionMs`, does not play |
 | buffering recovery | resumes at current party position, not stall position |
 | safe buffer | does not seek until buffer threshold met |
-| death spiral | 3 stalls in 60s triggers quality-floor request |
+| death spiral | 3 stalls in 60s caps rendition at 480p |
+| floor expiry | after 120s a participant's cap returns to 720, not unlimited; host's returns to none |
 | give up | 30s failed recovery sets `struggling` |
-| host optimistic | local applies before broadcast; rejection reverts |
+| host optimistic | local applies before broadcast; newer `STATE` reconciles; rejection and 3s timeout revert |
 
 Maps to product AC-1, AC-2, AC-3. E2E verification of AC-1 is in
 `002-realtime-service.md` §12.
