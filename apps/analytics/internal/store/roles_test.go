@@ -108,3 +108,35 @@ func TestInitHandsOverSuperuserObjects(t *testing.T) {
 }
 
 func testdbNow() time.Time { return time.Now() }
+
+// init.sql creates the analytics schema owned by the analytics role, before
+// the party role may create schemas, so party can't pre-create, take over or
+// drop it; and it refuses to adopt one party did create.
+func TestAnalyticsSchemaCannotBeTakenByParty(t *testing.T) {
+	db := testdb.New(t)
+	ctx := context.Background()
+	if n := db.Int(t, `SELECT count(*) FROM pg_namespace WHERE nspname = 'analytics' AND pg_get_userbyid(nspowner) = 'analytics'`); n != 1 {
+		t.Fatal("analytics schema not owned by the analytics role")
+	}
+	party := connect(t, db.PartyURL)
+	for _, sql := range []string{`CREATE SCHEMA analytics`, `DROP SCHEMA analytics CASCADE`, `ALTER SCHEMA analytics OWNER TO party`} {
+		if _, err := party.Exec(ctx, sql); err == nil {
+			t.Errorf("%s: party succeeded", sql)
+		}
+	}
+
+	// A database where party got there first (the schema dropped and
+	// re-created by party): init.sql stops instead of adopting it.
+	other := testdb.New(t)
+	if _, err := connect(t, other.SuperURL).Exec(ctx, `DROP SCHEMA analytics CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	p := connect(t, other.PartyURL)
+	if _, err := p.Exec(ctx, `CREATE SCHEMA analytics; CREATE TABLE analytics.events (x int)`); err != nil {
+		t.Fatal(err)
+	}
+	err := other.TryReinit()
+	if err == nil || !strings.Contains(err.Error(), "refusing to adopt it") {
+		t.Fatalf("init.sql adopted a party-created analytics schema: %v", err)
+	}
+}

@@ -91,10 +91,13 @@ func exec(ctx context.Context, dsn string, stmts ...string) error {
 // Reinit runs init.sql again in db's database (it is idempotent).
 func (db DB) Reinit(t *testing.T) {
 	t.Helper()
-	if err := initDatabase(context.Background(), db.Name); err != nil {
+	if err := db.TryReinit(); err != nil {
 		t.Fatal(err)
 	}
 }
+
+// TryReinit runs init.sql again and returns its failure, if any.
+func (db DB) TryReinit() error { return initDatabase(context.Background(), db.Name) }
 
 // DB is one test's database.
 type DB struct {
