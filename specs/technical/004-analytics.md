@@ -17,6 +17,11 @@ consumer in `apps/analytics/`
    Feedback comments are the one free-text field: they are addressed to
    Hotstar, and are never shown alongside who wrote them
 4. **Idempotent.** Every event carries a UUID `event_id`; consumers dedupe
+5. **Client-reported is marked.** A few events describe what the browser
+   showed or what was clicked (`cta_shown`, `cta_clicked`). The party service
+   stamps and produces them, but their content comes from the client, so
+   they carry `clientReported: true` and are never counted as a conversion.
+   Only `subscription_started`, emitted server-side, is a conversion
 
 ## 2. Envelope
 
@@ -27,24 +32,40 @@ consumer in `apps/analytics/`
 
 ## 3. Events
 
-| Topic | Event | Key props |
-|---|---|---|
-| `party.lifecycle` | `party_created` | `contentId`, `capacity` |
-| | `create_party_blocked` | `reason` |
-| | `content_selected` | `contentId` |
-| | `content_ended` | `contentId` |
-| | `party_ended` | `reason`, `durationMs`, `peakParticipants` |
-| `party.participant` | `invite_opened` | `inviteToken` (unauthenticated: `user_id` null) |
-| | `participant_joined` | `isSubscriber`, `rejoin`, `inviteToken` |
-| | `participant_left` | `watchedMs`, `reason` |
-| | `handoff` | — |
-| `party.playback` | `playback_command` | `action`, `fromMs`, `toMs` |
-| | `buffering` | `durationMs` |
-| | `drift_sample` | `driftMs` (sampled 1 in 10 heartbeats) |
-| `party.interaction` | `chat_sent` | — |
-| | `reactions` | `counts` (per batch window) |
-| | `feedback_submitted` | `rating`, `comment` (free text written to Hotstar; not chat) |
-| | `cta_shown` / `cta_clicked` | `surface: CONTENT_END\|CREATE_BLOCKED` |
+| Topic | Event | Key props | Producer |
+|---|---|---|---|
+| `party.lifecycle` | `party_created` | `contentId`, `capacity` | party (create) |
+| | `create_party_blocked` | `reason` | party (create) |
+| | `content_selected` | `contentId` | realtime (`SELECT_CONTENT`) |
+| | `content_ended` | `contentId` | realtime (content sweeper) |
+| | `party_ended` | `reason`, `durationMs`, `peakParticipants` | party (finalize, once) |
+| `party.participant` | `invite_opened` | `inviteToken` (unauthenticated: `user_id` null) | party (preview) |
+| | `experiment_exposure` | `experiment: party_invite_holdout`, `arm: PARTY\|HOLDOUT`, `inviteToken` | party (join, §5) |
+| | `participant_joined` | `isSubscriber`, `rejoin`, `inviteToken` | party (join) |
+| | `participant_left` | `watchedMs?`, `reason: LEFT\|KICKED` | party (leave, removed) |
+| | `watch_time` | `watchedMs`, `contentDurationMs` (null without content) | party (finalize, one per participant) |
+| | `handoff` | — | party (join or reconnect that takes the seat from another device) |
+| `party.playback` | `playback_command` | `action`, `fromMs`, `toMs` | realtime |
+| | `buffering` | `durationMs` | realtime |
+| | `drift_sample` | `driftMs` (sampled 1 in 10 heartbeats) | realtime |
+| `party.interaction` | `chat_sent` | — | realtime |
+| | `reactions` | `counts` (per batch window; `user_id` null) | realtime |
+| | `feedback_submitted` | `rating`, `comment` (free text written to Hotstar; not chat) | party |
+| | `cta_shown` / `cta_clicked` | `surface: CONTENT_END\|CREATE_BLOCKED`, `clientReported: true` | party (`POST /v1/events/cta`, client-reported) |
+| `subscription.events` | `subscription_started` | — (`party_id` null) | subscription service; in this submission the mock `POST /v1/me/subscription` (`003` §9e) |
+
+Producer details:
+- `playback_command`: `fromMs` is the derived position just before the
+  command, `toMs` the position it sets (`002` §3.3)
+- `buffering`: one event per stall, when a socket's `STATUS` leaves
+  `BUFFERING`; `durationMs` is the stall's length measured on the node
+- `drift_sample`: every 10th `HEARTBEAT` per socket that reports `PLAYING`
+  while the party is `PLAYING`; `driftMs = positionMs − derived position`
+  at the node's server time (positive = ahead)
+- `party_ended` and `watch_time` are emitted only when finalize actually
+  ends the party (its update moves `ended_at` from null), so finalize
+  retries never double-count. `durationMs = ended_at − created_at`, both
+  from Postgres
 
 ## 4. Watch duration
 
@@ -55,8 +76,10 @@ Accumulated server-side from heartbeats, not reported by the client at exit:
 - Each heartbeat received while party status is `PLAYING` adds
   `min(sinceLastHeartbeat, 10000)` — the cap prevents a long gap being
   credited as watching
-- Flushed to Postgres via `/internal/parties/{id}/finalize` at party end,
-  and on `participant_left`
+- Flushed to Postgres via `/internal/parties/{id}/finalize` at party end.
+  Finalize then emits one `watch_time` per participant row with the final
+  value, so analytics gets every participant's watch time, including
+  people who left early
 
 Worst-case loss on abrupt exit: one heartbeat interval (5s). Users who crash
 or rage-quit are measured as accurately as those who leave cleanly — the
@@ -70,8 +93,9 @@ Every `participant_joined` with `isSubscriber = false` is a touchpoint.
 models can be changed retroactively.
 
 ### Join
-Consume `subscription_started` from the subscription service's topic. For
-each, find the user's touchpoints within the window:
+Consume `subscription_started` from the `subscription.events` topic (the
+subscription service's; mocked in this submission, `003` §9e). For each
+user's first subscription, find their last touch within each window:
 
 | Window | Reported |
 |---|---|
@@ -82,24 +106,50 @@ each, find the user's touchpoints within the window:
 Default model: **last touch.** Multi-touch available from retained data.
 
 ### Causation
-Self-selection inflates raw conversion. Required for any causal claim:
-- **Preferred:** holdout — a random fraction of eligible non-subscribers
-  receive a plain content link instead of a party invite
-- **Minimum:** matched cohort of non-subscribers with comparable activity and
-  no party exposure
+Self-selection inflates raw conversion. A flag-only comparison between
+people who all chose to open the invite is not causal, so the holdout arm
+**never enters a party**:
+
+- **Experiment `party_invite_holdout`.** Eligible: a `USER` who is not a
+  subscriber, making a first join to a party (no `participants` row for it
+  yet). Rejoins and reconnects are never re-assigned
+- **Assignment** is deterministic at the first invite join attempt:
+  `HOLDOUT` if `hash(HOLDOUT_SALT ‖ user_id) mod 100 < HOLDOUT_PCT`
+  (default 10), else `PARTY`. The salt is fixed, so a user keeps one arm
+  across visits and devices. In this submission the mock adapter takes the
+  arm from `users.json`'s `inHoldout` flag for seeded users, so the demo is
+  reproducible (`003` §10); everyone else gets the hash
+- **Holdout users get a plain content link instead of the party**: join
+  refuses them with `403 HOLDOUT` and a link to the title (`003` §5 step 4a)
+- **Exposure is recorded for both arms.** Every eligible attempt emits
+  `experiment_exposure { arm }`; analytics keeps each user's first. The
+  arms' exposure counts are the conversion denominators: intention to
+  treat, so a `PARTY` user who didn't finish joining still counts
+- **End date.** The holdout runs until `HOLDOUT_ENDS_AT` (default
+  2027-03-05, 90 days from launch), so the ~10% of eligible non-subscribers
+  held out don't lose the feature indefinitely. From then on nobody is
+  assigned, no exposure is emitted, and former holdout users join normally.
+  Their earlier exposures stay in the analysis
+
+Conversion in a window: a `PARTY`-arm user converts if they subscribed
+within the window after their last touchpoint (a party join); a `HOLDOUT`
+user converts if they subscribed within the window after their exposure.
 
 Report conversion as **lift over control**, never as a raw rate.
-
-Holdout assignment: a user is in the holdout if
-`hash(user_id) mod 100 < HOLDOUT_PCT` (default 10). Deterministic, so a
-user stays in one arm. In this submission, `users.json` flags holdout users
-explicitly so the demo is reproducible.
 
 ### Two funnels, reported separately
 | Funnel | Path |
 |---|---|
 | Participant | `invite_opened → participant_joined → subscription_started` |
 | Blocked creator | `create_party_blocked → cta_clicked → subscription_started` |
+
+- A stage counts distinct users per day; `invite_opened` is anonymous, so
+  it counts opens
+- `cta_clicked` counts only `surface: CREATE_BLOCKED` and is shown as
+  client-reported. The conversion stage is always `subscription_started`
+- `subscription_started` enters the participant funnel if the user has a
+  touchpoint (non-subscriber participation), and the blocked-creator funnel
+  if they had a `create_party_blocked`
 
 ## 6. Pipeline
 
@@ -184,12 +234,28 @@ CREATE TABLE analytics.participation (
   PRIMARY KEY (party_id, user_id)
 );
 
--- Attribution output, recomputed by the attribution job (§7.2).
+-- Experiment arm per user: the first experiment_exposure (§5). The
+-- conversion denominators.
+CREATE TABLE analytics.exposures (
+  user_id     TEXT        PRIMARY KEY,
+  arm         TEXT        NOT NULL CHECK (arm IN ('PARTY','HOLDOUT')),
+  exposed_at  TIMESTAMPTZ NOT NULL
+);
+
+-- First subscription per user, from subscription_started.
+CREATE TABLE analytics.subscriptions (
+  user_id        TEXT        PRIMARY KEY,
+  subscribed_at  TIMESTAMPTZ NOT NULL
+);
+
+-- Attribution output, recomputed by the attribution job (§7.2). One row
+-- per subscriber and window.
 CREATE TABLE analytics.conversions (
   user_id         TEXT        NOT NULL,
   attribution_window TEXT     NOT NULL CHECK (attribution_window IN ('24h','7d','30d')),
   subscribed_at   TIMESTAMPTZ NOT NULL,
-  party_id        BIGINT,                -- last-touch party; null = control conversion
+  party_id        BIGINT,                -- last-touch party; null = no party touch in the window
+  touch_at        TIMESTAMPTZ,           -- that touch (holdout: the exposure); null = not attributed
   in_holdout      BOOLEAN     NOT NULL,
   PRIMARY KEY (user_id, attribution_window)   -- `window` is reserved in Postgres
 );
@@ -202,12 +268,25 @@ CREATE TABLE analytics.funnel_daily (
   PRIMARY KEY (day, funnel, stage)
 );
 
+-- Who has been counted in funnel_daily, so a user counts once per stage per
+-- day. member is the user_id, or the event_id for anonymous invite_opened.
+-- Internal: never served.
+CREATE TABLE analytics.funnel_members (
+  day     DATE NOT NULL,
+  funnel  TEXT NOT NULL,
+  stage   TEXT NOT NULL,
+  member  TEXT NOT NULL,
+  PRIMARY KEY (day, funnel, stage, member)
+);
+
 CREATE TABLE analytics.feedback (
   party_id    BIGINT   NOT NULL,
+  author_key  TEXT     NOT NULL,          -- HMAC(secret, party_id:user_id); no user_id, by design
   rating      SMALLINT NOT NULL,
   comment     TEXT,
   created_at  TIMESTAMPTZ NOT NULL,
-  event_id    UUID PRIMARY KEY            -- no user_id, by design
+  event_id    UUID     NOT NULL,
+  PRIMARY KEY (party_id, author_key)
 );
 
 CREATE TABLE analytics.admin_audit (
@@ -226,15 +305,33 @@ Design notes:
 - **Monthly partitions** make 13-month retention a `DROP TABLE` on the oldest
   partition rather than a slow `DELETE`
 - **`analytics.feedback` has no `user_id`.** Comments are stored detached
-  from their authors, so the admin API cannot leak who wrote what
+  from their authors, so the admin API cannot leak who wrote what. The
+  party service lets a user resubmit (upsert per party and user), so the
+  consumer keeps the latest per `author_key`: a keyed hash of party and
+  user under a secret only the analytics service holds. It can't be
+  reversed or joined across parties, and it is never served
+- **Separate database user.** The schema is created by, and owned by, the
+  `analytics` role; the party service's role has no grants on it
 
 ### 7.2 Writing
 
 | Job | When | Does |
 |---|---|---|
-| Consumer | Continuous | `INSERT … ON CONFLICT DO NOTHING` into `events`; in the same transaction, update `party_summary`, `participation`, `feedback`, `funnel_daily` |
-| Attribution | Every 5 min | For `subscription_started` events since last run, find touchpoints in `participation` (non-subscribers) within each window; upsert `conversions`. Users with no touchpoint are written with `party_id = null` so the control arm has a denominator |
-| Partition manager | Daily | Create next month's partition; drop partitions older than 13 months |
+| Consumer | Continuous | `INSERT … ON CONFLICT DO NOTHING` into `events`; only if that inserted a row, in the same transaction, update `party_summary`, `participation`, `exposures`, `subscriptions`, `feedback`, `funnel_daily` |
+| Attribution | Every 5 min | For every subscription in the last 31 days (late-arriving touch events can still change the answer), find the last touch within each window: a non-subscriber `participation` row for a `PARTY`-arm user, the exposure for a `HOLDOUT` user. Upsert `conversions`; a subscriber with no touch in the window is written with `touch_at = null` |
+| Partition manager | Daily, and at startup | Create this and next month's partitions; drop partitions older than 13 months. The consumer also creates a missing month's partition before inserting an older event |
+
+Consumer updates, by event: `party_created` / `content_selected` /
+`content_ended` / `party_ended` → `party_summary` (`content_completed` from
+`content_ended`); `participant_joined` → `participation` and the summary's
+`participants` / `non_subscribers` counts; `watch_time` → `participation.watched_ms`,
+`watched_pct = watchedMs / contentDurationMs`, and the summary's
+`participant_minutes`; `chat_sent` / `reactions` → summary counts;
+`experiment_exposure` → `exposures` (first only); `subscription_started` →
+`subscriptions` (first only); `feedback_submitted` → `feedback` (latest per
+author); funnel stages per §5. Other events are kept raw only. Events can
+arrive in any order across topics, so a `party_summary` row is created by
+whichever event comes first.
 
 Consumer commits its Kafka offset only after the database transaction
 commits. A crash replays events, and the `event_id` key makes replay safe.
@@ -244,18 +341,22 @@ commits. A crash replays events, and the `event_id` key makes replay safe.
 Served by the analytics service. Base path `/v1/admin/metrics`.
 
 ### 8.1 Access
-- JWT required, `role == ADMIN`, checked before any query → otherwise
-  `403 FORBIDDEN` (AC-18). Same check on every endpoint, no exceptions
-- Every request writes a row to `admin_audit`
+- JWT required (the party service's HS256 token, verified with the shared
+  secret): missing or invalid → `401 UNAUTHORIZED`. `role == ADMIN`,
+  checked before any query → otherwise `403 FORBIDDEN` (AC-18). Same check
+  on every endpoint, no exceptions
+- Every request that passes the check writes a row to `admin_audit`,
+  including ones then refused for range or rate
 - Responses contain **aggregates only**. Never `user_id`, email, display
   name, or chat text (AC-19). Enforced by response DTOs that have no such
   fields, plus a test that scans every response
-- Rate limit 60 req/min per admin
+- Rate limit 60 req/min per admin, per analytics node → `429 RATE_LIMITED`
+- Errors use `003` §11's shape `{ code, message }`
 
 ### 8.2 Common parameters
 | Param | Default | Rule |
 |---|---|---|
-| `from`, `to` | last 7 days | ISO date; range ≤ 90 days else `422` |
+| `from`, `to` | last 7 days | ISO date, inclusive (Asia/Kolkata days); range ≤ 90 days else `422 INVALID_RANGE`; malformed → `400 VALIDATION_FAILED` |
 | `granularity` | `day` | `day \| week` (time series only) |
 
 Responses cached 60s per parameter set. Aggregates are minutes-fresh anyway.
@@ -296,6 +397,13 @@ Responses cached 60s per parameter set. Aggregates are minutes-fresh anyway.
   "liftPct": 50.0,
   "insufficientSample": false }
 ```
+- `exposed`: `PARTY`-arm users exposed in `from`–`to`; converted = those
+  with a touch in the window before subscribing (§5)
+- `holdout`: `HOLDOUT`-arm users exposed in `from`–`to`; converted = those
+  who subscribed within the window after exposure
+- `liftPct = (exposed.rate ÷ holdout.rate − 1) × 100`; `null` when the
+  holdout rate is 0
+
 `insufficientSample = true` when either arm has fewer than 100 users. The
 dashboard shows it as a warning instead of a headline lift number.
 
@@ -312,7 +420,9 @@ viewed in Grafana; the dashboard links out to it.
 ### 8.4 Dashboard
 `/admin` route in the web app, visible only when `/v1/me` returns
 `role: ADMIN`. Pages: Overview, Trends, Funnels, Conversion, Feedback. Hiding
-the route is convenience; the API check is the control.
+the route is convenience; the API check is the control. The web app reaches
+the API same-origin: its proxy sends `/v1/admin/*` to the analytics service.
+A link to Grafana (`VITE_GRAFANA_URL`) covers the engineering SLIs.
 
 ## 9. Metrics
 
@@ -370,3 +480,6 @@ feature's core promise.
 | audit | each admin request writes one `admin_audit` row |
 | range limit | 91-day range → 422 |
 | small sample | holdout of 40 users → `insufficientSample: true` |
+| holdout arm | holdout users counted from exposures, never from joins; a holdout subscription within the window converts, outside it doesn't |
+| feedback resubmit | same author twice → one row, latest rating; no author identity stored |
+| client-reported | `cta_clicked` never counts as a conversion |

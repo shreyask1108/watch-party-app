@@ -53,7 +53,9 @@ content validation, feedback, and party finalization. Owns Postgres.
 | `POST` | `/v1/parties/{id}/invite/rotate` | Host: revoke and regenerate link |
 | `POST` | `/v1/parties/{id}/feedback` | Rating + comment |
 | `GET` | `/v1/me` | `{ userId, displayName, isSubscriber, role }` |
-| `GET` | `/v1/me/parties` | Host's open parties + recently ended (§9a) |
+| `GET` | `/v1/me/parties` | Host's open parties + recently ended, and parties awaiting the caller's rating (§9a) |
+| `POST` | `/v1/events/cta` | Client-reported CTA impression or click (§9f) |
+| `POST` | `/v1/me/subscription` | **Mock adapter only:** start the caller's subscription (§9e) |
 | `DELETE` | `/v1/parties/{id}/participants/me` | Participant leaves; seat freed immediately (§9b) |
 
 ### Internal (realtime → party, network-restricted)
@@ -133,6 +135,9 @@ value the client sends through nginx is discarded too.
 Unknown or revoked token → `404` with a generic message. Never reveal whether
 a party existed.
 
+A successful preview emits `invite_opened { inviteToken }` with no user
+(`004-analytics.md` §3): the first stage of the participant funnel.
+
 ## 5. Join
 
 `POST /v1/parties/{id}/join`
@@ -152,6 +157,18 @@ prompt, and never appears in `Participant` or any broadcast.
    Status is read from Redis state; if the state key has expired, the
    Postgres row is authoritative (`finalize` sets `status = ENDED`, §6a)
 4. Region and age checks against the current content, if any
+4a. **Holdout** (`004-analytics.md` §5). Only for a first join: the caller
+   is not a subscriber and has no `participants` row for this party, and
+   now is before `HOLDOUT_ENDS_AT`. The arm comes from `HoldoutPort`
+   (`hash(HOLDOUT_SALT ‖ user_id) mod 100 < HOLDOUT_PCT`; the mock reads
+   `users.json`'s `inHoldout` for seeded users). Emit
+   `experiment_exposure { experiment: party_invite_holdout, arm, inviteToken }`
+   for either arm. `HOLDOUT` → `403 HOLDOUT`, no seat claimed, with the
+   plain content link instead of the party:
+   `{ "code": "HOLDOUT", "message": "…", "content": { "id", "title", "posterUrl" } | null, "contentUrl": "https://…/content/{id}" | null }`.
+   `contentUrl` stands in for the regular player's link to the title
+   (`PUBLIC_WEB_URL/content/{id}` here); both are null if no title is
+   selected yet
 5. **Atomic seat claim** — `claim_seat.lua` (§5.2)
 6. Insert `participants` row; if it already exists (a rejoin), clear
    `left_at`
@@ -159,7 +176,8 @@ prompt, and never appears in `Participant` or any broadcast.
    `SET wsticket:{t} '{"pid","userId","deviceId","displayName"}' EX 60`.
    `displayName` comes from `IdentityPort`; realtime stores it on the
    participant's profile and never calls identity itself
-8. Kafka `participant_joined { inviteToken, isSubscriber, rejoin }`
+8. Kafka `participant_joined { inviteToken, isSubscriber, rejoin }`, and
+   `handoff` if the claim took the seat from another device
 9. `200 { "wsUrl": "wss://…/ws", "ticket": "…", "title": "Friday night" | null,
    "inviteUrl": "https://…/wp/{token}" }`. `title` and `inviteUrl` (the
    party's *current* link) are for the room header and its copy button
@@ -197,7 +215,8 @@ never locks out people already in the room.
    same device → OK; `RECONNECTING` → OK on any device; another device →
    `409 DEVICE_CONFLICT` unless `forceHandoff`
 4. Issue ticket (as §5 step 7)
-5. `200` with the same body as join
+5. `200` with the same body as join. A `forceHandoff` that took the seat
+   from another device emits `handoff`
 
 The seat holds during the 60s reconnect window, so a dropped connection
 always gets back in. Once the seat is gone (left, removed, seat hold
@@ -293,6 +312,16 @@ set for every row where it is null, so no row is left open.
 Idempotent: a second call for an ended party changes nothing and returns
 `204`. Unknown party → `404 NOT_FOUND`.
 
+Events, only when this call ends the party (its update moves `ended_at`
+from null), so retries never double-count (`004-analytics.md` §3):
+- `party_ended { reason, durationMs, peakParticipants }`, with
+  `durationMs = ended_at − created_at` from the row. Realtime passes the
+  reason through and no longer emits `party_ended` itself
+  (`002-realtime-service.md` §9)
+- One `watch_time { watchedMs, contentDurationMs }` per `participants` row,
+  with its final `watched_ms`; `contentDurationMs` from the catalog, or
+  null if no title was selected
+
 ## 6b. Participant removed (internal)
 
 `POST /internal/parties/{id}/participants/{userId}/removed` → `204`
@@ -373,6 +402,10 @@ nothing in the party schema references it.
 
 ```sql
 CREATE SCHEMA identity_mock;
+CREATE TABLE identity_mock.subscriptions (   -- started through §9e
+  user_id       TEXT PRIMARY KEY,
+  started_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE identity_mock.users (
   user_id       TEXT PRIMARY KEY,
   email         TEXT NOT NULL UNIQUE,   -- normalized: trimmed, lower-case
@@ -384,7 +417,10 @@ CREATE TABLE identity_mock.users (
 );
 ```
 
-Seed users from `users.json` are upserted at startup.
+Seed users from `users.json` are upserted at startup. The mock
+`EntitlementPort` answers "subscriber" if the seed says so or the user has
+a `subscriptions` row; seeding never removes a row, so a subscription
+survives restarts.
 
 ## 9. Invite rotation
 
@@ -405,7 +441,11 @@ participants are unaffected.
   "createdToday": 2,
   "recent": [
     { "partyId": "…", "title": "…", "endedAt": "…", "endReason": "HOST_ENDED",
-      "peakParticipants": 6 } ] }
+      "peakParticipants": 6, "feedbackOpen": true, "rated": false } ],
+  "feedbackDue": [
+    { "partyId": "…", "title": "Friday night",
+      "content": { "id": "bbb", "title": "Big Buck Bunny", "posterUrl": "…" } | null,
+      "endedAt": "…", "feedbackClosesAt": "…" } ] }
 ```
 
 - `open`: `host_user_id = me AND ended_at IS NULL`, newest first. Uses the
@@ -414,6 +454,13 @@ participants are unaffected.
   if Redis is unavailable, return the list with `participantCount: null`
   rather than failing the whole response
 - `recent`: last 10 ended in the past 7 days, no invite link
+- `feedbackOpen`: now is within 1h of `endedAt` (§7's window); `rated`: the
+  caller has a `feedback` row for the party
+- `feedbackDue`: parties the caller took part in, in any role (a
+  `participants` row), that ended within the last hour and that the caller
+  hasn't rated, newest first. `recent` lists only parties the caller
+  hosted, so this is what drives Home's rating card for participants too
+  (`005-ui.md` §5.1). Server-driven, so it survives refresh and devices
 - `createdToday`: parties the caller created today, by the same calendar-day
   rule as `HOST_LIMIT` (Asia/Kolkata, §11). With `open.length` it lets Home
   show both FR-1 caps; the server stays the only enforcer
@@ -422,6 +469,29 @@ participants are unaffected.
 
 Requires adding `peak_participants SMALLINT` to `parties`, written by
 `/internal/parties/{id}/finalize`.
+
+## 9e. Mock subscription
+
+`POST /v1/me/subscription` → `200 { "isSubscriber": true }`
+
+Exists only with the mock adapters: it stands in for the external
+subscription service, so a demo can show a conversion. It records the
+caller in `identity_mock.subscriptions` (§8a), which the mock
+`EntitlementPort` reads, so the normal `isSubscriber` checks see the change
+with no special path. On the first subscription it emits
+`subscription_started` on topic `subscription.events` (`004-analytics.md`
+§3), as the subscription service would; a repeat changes nothing and emits
+nothing. `ADMIN` → `403 ADMIN_ACCOUNT`.
+
+## 9f. CTA events
+
+`POST /v1/events/cta { "surface": "CONTENT_END" | "CREATE_BLOCKED", "action": "SHOWN" | "CLICKED", "partyId"?: "…" }` → `204`
+
+Emits `cta_shown` or `cta_clicked { surface, clientReported: true }` for the
+caller, with `party_id` when given (`004-analytics.md` §1, §3). Unknown
+`surface` or `action`, or a non-numeric `partyId` → `400
+VALIDATION_FAILED`. The party service only stamps these: their content is
+the client's report.
 
 ## 9b. Leave
 
@@ -492,6 +562,11 @@ you're not in (or an unknown party) returns `204`. The WebSocket
 
 Media: Blender open movies and public test HLS streams only.
 
+`HoldoutPort` (holdout arm, `004-analytics.md` §5): the production adapter
+is the salted hash; the mock uses a seeded user's `inHoldout` flag and the
+hash for everyone else. Config: `HOLDOUT_PCT` (10), `HOLDOUT_SALT`,
+`HOLDOUT_ENDS_AT` (2027-03-05).
+
 ## 11. Errors
 
 All errors: `{ "code": "…", "message": "…" }` with a stable `code` the client
@@ -508,6 +583,7 @@ contract: clients switch on `code`, never on HTTP status or message text.
 | `INVALID_INVITE` | 403 | Join: token unknown, revoked, or for another party |
 | `KICKED` | 403 | Join, reconnect: the host removed this user from the party (`002` §5) |
 | `NOT_HOST` | 403 | Rotate: caller is not the host |
+| `HOLDOUT` | 403 | Join: caller is in the conversion holdout (§5 step 4a); body adds `content` and `contentUrl` |
 | `NOT_PARTICIPANT` | 403 | Feedback: caller never joined the party. Playback: no open seat in a live party showing that title. Reconnect: caller holds no seat |
 | `REGION_RESTRICTED` | 422 create, 403 join and playback | Title not available in the caller's region. Also a validate `reason` |
 | `AGE_RESTRICTED` | 422 create, 403 join and playback | Caller below the title's `minAge`. Also a validate `reason` |
@@ -561,6 +637,12 @@ contract: clients switch on `code`, never on HTTP status or message text.
 | admin cannot participate | admin token on create or join → `403 ADMIN_ACCOUNT` |
 | peak participants | 3 joins + 1 leave + 1 rejoin → `peak_participants = 3` |
 | ticket payload | ticket JSON carries `displayName` from identity |
+| holdout | holdout non-subscriber's first join → `403 HOLDOUT` with content link, no seat, exposure emitted; `PARTY` arm joins with exposure; subscriber and rejoin → no exposure; after `HOLDOUT_ENDS_AT` → joins, no exposure |
+| finalize events | `party_ended` with `durationMs` and one `watch_time` per participant, once; a repeat finalize emits nothing |
+| mock subscription | flips `isSubscriber` (create then succeeds), survives restart, emits `subscription_started` once |
+| cta events | valid body → event with `clientReported`; bad surface → `400` |
+| feedback due | participant sees an ended party in `feedbackDue` until rated or 1h passes; `recent` carries `feedbackOpen` and `rated` |
+| invite opened | preview emits `invite_opened` with no user |
 | playback URL | member of a party showing the title → URL; non-member, other title, or left → `403 NOT_PARTICIPANT` |
 | leave keeps mute | leave resets profile `ready`, keeps `muted` |
 | kicked | a user in `party:{pid}:kicked` gets `403 KICKED` on join and reconnect |
