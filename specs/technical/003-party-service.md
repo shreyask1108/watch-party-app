@@ -156,7 +156,8 @@ change the count.
 
 Re-checks at selection time, since content can be chosen after creation:
 host still subscribed, title exists, VOD, `partyEnabled`, host region and
-age. Returns `{ ok, durationMs, hlsUrl }` or `{ ok: false, reason }`.
+age. Returns `{ ok, content: Content }` (shape in `002-realtime-service.md` §1.3)
+or `{ ok: false, reason }`.
 
 ## 7. Feedback
 
@@ -263,7 +264,7 @@ Idempotent: leaving a party you're not in returns `204`. The WebSocket
 
 | File | Contents |
 |---|---|
-| `catalog.json` | ~8 titles: `id`, `title`, `type`, `durationMs`, `posterUrl`, `hlsUrl`, `partyEnabled`, `minAge`, `regions[]`. At least one `partyEnabled: false` and one `minAge: 18` for negative tests |
+| `catalog.json` | ~8 titles: `id`, `title`, `type`, `durationMs`, `posterUrl`, `playbackUrl`, `partyEnabled`, `minAge`, `regions[]`. At least one `partyEnabled: false` and one `minAge: 18` for negative tests |
 | `users.json` | Seeded users with `isSubscriber` and `role`. At least: one subscriber, one non-subscriber, one `ADMIN`, and users flagged `inHoldout` for the conversion demo |
 
 Media: Blender open movies and public test HLS streams only.

@@ -138,11 +138,14 @@ single source.
 The naive "compute position, seek, play" lands the joiner behind by however
 long buffering and licence fetch took.
 
+On loading new content (join or `SELECT_CONTENT`), send `STATUS LOADING`.
+
 **Phase 1 — optimistic:**
 ```
 target = derivePosition(state, serverNow()) + STARTUP_ESTIMATE_MS (1500)
 player.seek(target)
 wait until player.bufferedAheadMs(target) ≥ SAFE_BUFFER_MS (3000)
+send STATUS READY
 ```
 
 **Phase 2 — re-anchor:**

@@ -10,7 +10,8 @@
       length cap, dedup, Snowflake `msgId`, RPUSH/LTRIM, PUBLISH, metadata-only event
 - [ ] Last 50 messages in `SNAPSHOT`
 - [ ] `GET /v1/parties/{id}/chat?before=&limit=50` (members only)
-- [ ] Reactions: 400ms node-level batching, fixed 8-emoji set, 10/s per user
+- [ ] Reactions: 400ms node-level batching, 8 `ReactionId`s (spec 002 §1.3), 10/s per user;
+      client maps IDs to glyphs
 - [ ] Host `MUTE` and `KICK` (kick uses `FORCE_DISCONNECT { KICKED }` and
       releases the seat)
 - [ ] Client: chat panel, optimistic send matched on `clientMsgId`,

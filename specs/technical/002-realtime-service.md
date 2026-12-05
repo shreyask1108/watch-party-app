@@ -23,25 +23,25 @@ same schema.
 |---|---|---|
 | `PING` | `t1` | any |
 | `HEARTBEAT` | `positionMs`, `state: PLAYING\|PAUSED\|BUFFERING`, `bufferAheadMs` | any |
-| `STATUS` | `state: BUFFERING\|PLAYING` | any |
+| `STATUS` | `state: LOADING\|READY\|BUFFERING\|PLAYING` | any |
 | `CMD` | `action: PLAY\|PAUSE\|SEEK`, `positionMs?`, `clientSeq` | **host** |
 | `SELECT_CONTENT` | `contentId` | **host** |
 | `END_PARTY` | — | **host** |
 | `MUTE` / `KICK` | `userId` | **host** |
 | `CHAT` | `clientMsgId`, `text` | any (not muted) |
-| `REACTION` | `emoji` | any |
+| `REACTION` | `reaction: ReactionId` | any |
 | `LEAVE` | — | any |
 
 ### 1.2 Server → client
 
 | type | Fields | When |
 |---|---|---|
-| `SNAPSHOT` | `state`, `participants`, `chat[≤50]`, `serverTime`, `you: {userId, isHost}`, `content` | On connect |
+| `SNAPSHOT` | `state`, `participants: Participant[]`, `chat[≤50]`, `serverTime`, `you: {userId, isHost}`, `content: Content \| null` | On connect |
 | `PONG` | `t1`, `serverTime` | Reply to PING |
 | `STATE` | full `PartyState` incl. `seq` | Any state change; every 10s per party |
 | `CHAT` | `msgId`, `clientMsgId`, `userId`, `displayName`, `text`, `serverTs` | New message |
-| `REACTIONS` | `counts: {emoji: n}`, `windowMs` | Batched, every ≤400ms |
-| `PRESENCE` | `userId`, `event: JOINED\|LEFT\|RECONNECTING\|BUFFERING\|PLAYING` | Presence change |
+| `REACTIONS` | `counts: {ReactionId: n}`, `windowMs` | Batched, every ≤400ms |
+| `PRESENCE` | `event: JOINED\|UPDATED\|LEFT`, `participant: Participant` | Any participant change |
 | `HOST_ABSENT` | `graceDeadline`, `positionAtHostDisconnect` | Grace starts |
 | `HOST_RETURNED` | — | Grace cancelled |
 | `PARTY_ENDED` | `reason` | Terminal |
@@ -51,7 +51,65 @@ same schema.
 
 `PartyState` as defined in `000-architecture.md` §5.1, plus `durationMs`.
 
-### 1.3 Error codes
+### 1.3 Shared types
+
+```ts
+Participant {
+  userId:      string
+  displayName: string
+  isHost:      boolean
+  muted:       boolean
+  presence:    'CONNECTED' | 'RECONNECTING' | 'BUFFERING'
+  ready:       boolean     // player has loaded the current content
+}
+
+Content {
+  id:          string
+  title:       string
+  durationMs:  number
+  posterUrl:   string
+  playbackUrl: string
+}
+
+ReactionId = 'heart' | 'laugh' | 'wow' | 'sad' | 'angry' | 'fire' | 'clap' | 'party'
+```
+
+**Participant**
+- Contains no email, no subscription status, no device information. Other
+  participants must not learn who pays or what device anyone uses
+- `PRESENCE` always carries the **whole** `Participant`, not a delta — same
+  principle as `STATE`: any single message is enough to be correct
+- `ready` is reset to `false` for everyone on `SELECT_CONTENT`. A client sets
+  it by sending `STATUS READY` once it has buffered enough of the new content
+  to start (`001-sync-engine.md` §8). The host's lobby shows
+  "N of M ready" from this field
+- `presence` is `CONNECTED` in normal playback; `BUFFERING` while the
+  participant's player is stalled; `RECONNECTING` during the 60s seat hold
+
+**Content**
+- `null` while the party is in `LOBBY`
+- Named `playbackUrl`, not `hlsUrl`: in production this is a signed,
+  short-lived URL from the playback service, so the name must not assume a
+  format or permanence. The client must tolerate it changing on reconnect
+
+**ReactionId**
+- Reactions travel as these string IDs, never as emoji characters. The same
+  emoji can be encoded with or without an invisible variation selector, so
+  raw characters from different devices may not compare equal and batch
+  counts would split. The client maps each ID to its glyph:
+
+| ID | Glyph |
+|---|---|
+| `heart` | ❤️ |
+| `laugh` | 😂 |
+| `wow` | 😮 |
+| `sad` | 😢 |
+| `angry` | 😡 |
+| `fire` | 🔥 |
+| `clap` | 👏 |
+| `party` | 🎉 |
+
+### 1.4 Error codes
 `NOT_HOST`, `RATE_LIMITED`, `MUTED`, `INVALID_STATE`, `INVALID_COMMAND`,
 `MESSAGE_TOO_LONG`, `PARTY_ENDED`, `UNAVAILABLE` (Redis unreachable; retry).
 
@@ -119,7 +177,8 @@ On PAUSE/SEEK/END: `ZREM` or re-score. Sweeper (§8) transitions to
 1. Host check; status in `LOBBY | READY | CONTENT_ENDED`
 2. Party service validates entitlement + `party_enabled` (internal call)
 3. Set `content_id`, `duration_ms`, `position_ms = 0`, `status = READY`, `seq++`
-4. Publish `STATE`
+4. Set `ready = false` on every member
+5. Publish `STATE`, then one `PRESENCE UPDATED` per member
 
 ### 3.6 END_PARTY
 Host check → end party with `reason = HOST_ENDED` (§9).
@@ -157,9 +216,10 @@ service over HTTP, `LRANGE` backwards. Members only.
 ## 6. Reactions
 
 - Not persisted
-- Each node accumulates per party in a 400ms window: `{emoji → count}`
+- Each node accumulates per party in a 400ms window: `{ReactionId → count}`
 - At window close, publish one `REACTIONS` frame
-- Allowed emoji: fixed set of 8; others rejected
+- Allowed values: the 8 `ReactionId`s in §1.3. Anything else →
+  `ERROR INVALID_COMMAND`
 - Per-user limit: 10/s
 
 ## 7. Presence and host absence

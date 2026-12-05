@@ -8,7 +8,8 @@
 
 ## In scope
 - [ ] Heartbeats (5s) and 15s liveness detection
-- [ ] `STATUS` handling and `PRESENCE` events, incl. BUFFERING indicator
+- [ ] `STATUS` handling and `PRESENCE` events carrying full `Participant`
+      (spec 002 §1.3), incl. BUFFERING indicator and `ready` flag
 - [ ] `watched_ms` accumulation per spec `004-analytics.md` §4
 - [ ] WebSocket `LEAVE` → `release_seat.lua` (shared with REST leave); host `LEAVE` rejected
 - [ ] Participant disconnect → `RECONNECTING`, `seat:reconnect` ZADD
