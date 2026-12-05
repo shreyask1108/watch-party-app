@@ -41,6 +41,8 @@ Approved by the user at the start of this plan, committed before the code:
   emits `create_party_blocked` (005 §5.2)
 - `GET /v1/me/parties` returns `createdToday` for the Home hero counts
   (005 §5.1; 003 §9a)
+- Every `STATE` carries `content: Content | null`, so participants learn a
+  newly selected title without reconnecting (002 §1.2, §1.3, §3.5)
 - Resolved within existing specs: `4403` re-joins and goes home only on
   `410`; own drift instead of spread and a 0 ready count until plan 007;
   invite tokens kept per party for re-join (005 §8a, §8b, §9)
@@ -48,6 +50,7 @@ Approved by the user at the start of this plan, committed before the code:
 Party-service work these require:
 - [x] Register accepts optional `displayName`
 - [x] `createdToday` in `GET /v1/me/parties`
+- [x] Protocol + realtime: `STATE` carries `content`
 
 ## Tests
 - Component tests for host vs participant capability rendering
