@@ -7,20 +7,20 @@ AC-18, AC-19
 **Depends on:** 003, 008
 
 ## In scope
-- [ ] Event envelope and all events in spec §3, from both services
-- [ ] Rating + comment prompt at `CONTENT_ENDED`, again on end screen if skipped
-- [ ] Subscribe CTA at `CONTENT_ENDED` for non-subscribers; `cta_shown`/`cta_clicked`
-- [ ] Mock `subscription_started` producer (a "Subscribe" button that flips the
+- [x] Event envelope and all events in spec §3, from both services
+- [x] Rating + comment prompt at `CONTENT_ENDED`, again on end screen if skipped
+- [x] Subscribe CTA at `CONTENT_ENDED` for non-subscribers; `cta_shown`/`cta_clicked`
+- [x] Mock `subscription_started` producer (a "Subscribe" button that flips the
       mock user's flag and emits the event) so attribution is demoable
-- [ ] `analytics` schema migrations per spec §7.1, separate DB user
-- [ ] Consumer per §7.2: idempotent insert + derived-table updates in one
+- [x] `analytics` schema migrations per spec §7.1, separate DB user
+- [x] Consumer per §7.2: idempotent insert + derived-table updates in one
       transaction; offset committed after DB commit
-- [ ] Attribution job (§7.2): 24h/7d/30d, last-touch, control arm rows
-- [ ] Partition manager: create next month, drop > 13 months
-- [ ] Admin metrics API (§8): ADMIN-only check before any query, audit row
+- [x] Attribution job (§7.2): 24h/7d/30d, last-touch, control arm rows
+- [x] Partition manager: create next month, drop > 13 months
+- [x] Admin metrics API (§8): ADMIN-only check before any query, audit row
       per request, 60/min rate limit, 60s cache, all five endpoints
-- [ ] Response DTOs with no identity fields
-- [ ] `/admin` dashboard in the web app: Overview, Trends, Funnels,
+- [x] Response DTOs with no identity fields
+- [x] `/admin` dashboard in the web app: Overview, Trends, Funnels,
       Conversion (with insufficient-sample warning), Feedback; link to Grafana
 
 ## Tests
@@ -31,3 +31,93 @@ works), admin-only (AC-18), and the identity scan over every response (AC-19).
 Run a party with a non-subscriber who then subscribes → the admin dashboard
 shows the attributed conversion, funnel counts, and lift against the holdout.
 Logging in as a host and calling `/v1/admin/metrics/overview` returns 403.
+
+## Decisions taken before implementation
+Approved by the user before any code, and already in the spec commit
+`d44dd2c` (000/002/003/004/005): a true holdout arm that never enters the
+party (403 `HOLDOUT` with a content link, deterministic salted-hash
+assignment, exposure for both arms, end date `HOLDOUT_ENDS_AT`);
+client-reported `cta_shown`/`cta_clicked` through `POST /v1/events/cta`
+and the mock `POST /v1/me/subscription` behind `EntitlementPort`;
+`party_ended` emitted once by finalize with `durationMs` from Postgres;
+server-driven rating state (`feedbackOpen`, `rated`, `feedbackDue` on
+`GET /v1/me/parties`) for the Home rating card; `watch_time` per
+participant at finalize; feedback stored under an HMAC `author_key`;
+`exposures`, `subscriptions`, `funnel_members` tables and
+`conversions.touch_at`; attribution recomputing the last 31 days.
+
+## Clarifications made during implementation
+Where the spec was silent. For review in the PR; to be folded into
+004/003/005 once approved.
+
+**Consumer (004 §7.2)**
+- **Retention at the door.** An event older than the 13-month window is
+  skipped: its partition is gone, and a re-created one would be dropped by
+  the next run. Partitions are UTC calendar months
+- **Order across topics.** Topics are not ordered with each other, so
+  every derived rule compares `ts`, not arrival: participation keeps the
+  earliest join per person per party; exposures and subscriptions keep the
+  first; feedback keeps the latest. A conversion-stage funnel count is
+  backfilled when a touch (non-subscriber join, `create_party_blocked`)
+  arrives after that user's `subscription_started`. A test interleaves the
+  topics randomly and checks the aggregates don't change
+- **Watch time.** `participant_minutes` moves by the change in
+  `watched_ms`, so a repeated `watch_time` never double-counts.
+  `watched_pct` is capped at 1 (rewatching after a seek back)
+- **Participant funnel** counts every joiner, subscribers included; only
+  the conversion stage is restricted to non-subscriber participation
+- **Rebuild** is `analytics rebuild`: truncate derived tables, replay
+  `events` in `(ts, event_id)` order, recompute all conversions
+
+**Admin API (004 §8)**
+- **What a range filters.** Overview, `parties`, `completion_rate`: party
+  `created_at`. `participants`, `non_subscriber_watch_pct`: `joined_at`.
+  Ratings: feedback `created_at`. Conversion arms: `exposed_at`. Funnels:
+  the funnel day
+- **Empty data.** Aggregates with nothing to measure are `null` (p50/p90,
+  watch %, completion, interactions, rating mean, rate time-series
+  points); counts are 0. `endReasons` and the rating distribution always
+  list every key. Week buckets start on Monday; the response also echoes
+  `granularity`
+- **Funnel stages** carry `clientReported: true` on `cta_clicked`;
+  `fromPrevious` is 0 when the previous stage is 0
+- **Feedback paging.** Newest first; `cursor` is opaque (the last item's
+  `created_at` and random `event_id`, never the author key); `limit` 1–100;
+  `rating` 1–5. Bad values → 400 `VALIDATION_FAILED`
+- **Range edge cases.** Only `from` or only `to` given → a 7-day range from
+  that end; `from` after `to` → 422 `INVALID_RANGE`
+- **Access edge cases.** Any other path under `/v1/admin/` gets the same
+  401/403 check, then 404. If the audit row can't be written the request
+  fails 503 (no unaudited reads). The rate limit is a token bucket: 60
+  burst, refilled at 1/s
+- **Freshness.** Conversions appear after the next attribution run (every
+  5 minutes, and at startup)
+
+**Party service (003)**
+- `party_ended` and `watch_time` are published after the finalize
+  transaction commits
+- A seeded subscriber calling `POST /v1/me/subscription` gets 200 but no
+  `subscription_started` (they didn't start one)
+- `POST /v1/events/cta` from an ADMIN → 403 `ADMIN_ACCOUNT`, like the
+  other participant-only endpoints
+- `HOLDOUT_ENDS_AT` as a date means the start of that day in Asia/Kolkata
+  (the host-limit calendar); an ISO instant is also accepted. The hash is
+  SHA-256 over `salt ‖ user_id`, first 8 bytes unsigned mod 100
+
+**Web (005)**
+- The content-end CTA decides at first render whether it applies, so it
+  doesn't vanish on subscribing; the rating-card dismissal lives in
+  `sessionStorage`. `VITE_GRAFANA_URL` defaults to `http://localhost:3000`
+
+**Infra**
+- `infra/postgres/analytics-init.sql`, run by the one-shot
+  `analytics-db-init` compose service as the superuser, creates the
+  `analytics` role and the schema it owns (idempotent); the analytics
+  service creates its own tables. Tests run the same bootstrap and check a
+  separate non-superuser role is refused. In compose the party service
+  still connects as the Postgres superuser (pre-existing), which no grant
+  can restrict; giving it a non-superuser role is outside this plan
+
+## Gaps found
+- Plan 008 follow-up still open, outside this plan: the web's `ABANDONED`
+  copy is still "Everyone left" (005 §8.8 now says nobody joined)
