@@ -64,9 +64,13 @@ services:
       redpanda: { condition: service_healthy }
 
   realtime:
-    build: ../apps/realtime
+    build:
+      context: ..
+      dockerfile: apps/realtime/Dockerfile
     environment:
       PORT: "8081"
+      REDIS_URL: redis://redis:6379
+      PARTY_INTERNAL_URL: http://party:8080
     ports: ["8081:8081"]
     depends_on:
       redis: { condition: service_healthy }

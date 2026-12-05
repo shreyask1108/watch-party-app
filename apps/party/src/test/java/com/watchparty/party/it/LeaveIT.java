@@ -28,6 +28,9 @@ class LeaveIT extends IntegrationTest {
     api.join(api.registerNew(), p, "d");
     assertThat(api.join(api.registerNew(), p, "d").code()).isEqualTo("PARTY_FULL");
     redis.opsForZSet().add("seat:reconnect", p.id() + ":u_kabir", 1);
+    String profiles = "party:{" + p.id() + "}:profiles";
+    redis.opsForHash().put(profiles, "u_kabir",
+        "{\"displayName\":\"Kabir\",\"muted\":true,\"ready\":true}");
 
     RedisClient client = RedisClient.create(Containers.redisUrl());
     try (StatefulRedisPubSubConnection<String, String> sub = client.connectPubSub()) {
@@ -65,6 +68,9 @@ class LeaveIT extends IntegrationTest {
     }
 
     assertThat(members(p.id())).isOne();
+    // The profile stays: ready resets, muted survives so rejoining can't unmute (003 §9b).
+    assertThat(json(redis.opsForHash().get(profiles, "u_kabir"))).isEqualTo(json(
+        "{\"displayName\":\"Kabir\",\"muted\":true,\"ready\":false}"));
     assertThat(redis.opsForZSet().score("seat:reconnect", p.id() + ":u_kabir")).isNull();
     assertThat(jdbc.queryForObject(
         "SELECT left_at IS NOT NULL FROM participants WHERE party_id = ? AND user_id = 'u_kabir'",

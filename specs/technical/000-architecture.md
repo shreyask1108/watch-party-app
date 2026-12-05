@@ -134,6 +134,11 @@ party:{id}:state
   host_absent_since          integer | ""
   grace_deadline             integer | ""
   position_at_host_disconnect integer | ""
+  content       JSON | "" — `{id, title, durationMs, posterUrl}` of the current
+                title; never a playback URL (each viewer fetches its own,
+                `003-party-service.md` §9d)
+  peak_participants integer — max `HLEN members` seen; raised by
+                `claim_seat.lua` when a seat is added
   expected_reconnect:{user_id} integer — hand-off deadline, server epoch ms;
                                absent once passed (`003-party-service.md` §5.2)
 ```
@@ -176,6 +181,7 @@ slot — required for multi-key Lua scripts and for a single ordering point.
 |---|---|---|---|
 | `party:{pid}:state` | hash | Authoritative state (§5.1) | 6h, refreshed |
 | `party:{pid}:members` | hash | `user_id → device_id\|status\|device_label` (label may be empty; shown only to that user) | 6h |
+| `party:{pid}:profiles` | hash | `user_id → {displayName, muted, ready}` (JSON). Written by realtime; survives leave so `muted` holds across rejoin | 6h |
 | `party:{pid}:chat` | list | Last 1000 messages (JSON) | 6h |
 | `party:{pid}` | pub/sub channel | Fan-out of state, chat, presence | — |
 | `grace:deadlines` | sorted set | `party_id` scored by deadline | — |
@@ -183,7 +189,7 @@ slot — required for multi-key Lua scripts and for a single ordering point.
 | `content:ends` | sorted set | `party_id` scored by projected content end | — |
 | `idle:deadlines` | sorted set | `party_id` scored by idle-close deadline | — |
 | `invite:{token}` | string | → `party_id` | party lifetime |
-| `wsticket:{ticket}` | string | → `pid:user_id:device_id` | 60s, deleted on use |
+| `wsticket:{ticket}` | string | → JSON `{pid, userId, deviceId, displayName}` | 60s, deleted on use |
 | `idem:{key}` | string | `user_id\|PENDING` in-flight marker, then `user_id\|{stored create response}` | 30s marker, 24h response |
 | `ratelimit:invite:{ip}` | counter | Invite preview limit, 30 per 60s window | 60s |
 | `rehydrate:{pid}` | string | Rehydration guard (`003-party-service.md` §5.1) | 5s |
@@ -197,6 +203,15 @@ hash tag — the party with id 1234 uses `party:{1234}:state` and channel
 timer keys are global and live on their own slot; sweepers read them, then
 act on per-party keys individually.
 
+**Lua and timer sets.** No Lua script touches both a party key and a global
+timer set (`seat:reconnect`, `grace:deadlines`, `content:ends`,
+`idle:deadlines`): in cluster mode they live on different slots, and a
+script may only touch keys on one slot. Timer-set writes run as separate
+commands around the script: `ZADD` **before** the state change, `ZREM`
+**after** it. A crash between the two leaves at worst a stale timer entry,
+which is harmless because every sweeper re-checks party state in its own
+Lua script before acting (`002-realtime-service.md` §8).
+
 ## 7. Postgres schema (summary)
 
 Full DDL in `003-party-service.md`.
@@ -208,6 +223,11 @@ Full DDL in `003-party-service.md`.
 | `feedback` | party_id, user_id, rating, comment — unique `(party_id, user_id)` |
 
 **No PII.** No email, phone, or name in any table. `user_id` only.
+
+The mock identity adapter persists its accounts in a separate
+`identity_mock` schema in the same database (`003-party-service.md` §1).
+It stands in for the external identity service: party tables never join to
+it, and it is the only place email lives.
 
 ## 8. Message flows
 
@@ -222,6 +242,19 @@ Detailed in component specs. In brief:
 | Buffering | Client-local: stall → recover → recompute from anchor → seek. No server involvement |
 | Host disconnect | Node detects → ZADD `grace:deadlines` → broadcast deadline → sweeper ends or reconnect cancels |
 
+## 8a. Realtime connection and command rules
+
+Decided during plan 004 (PR #4). Detail lives in `002-realtime-service.md`.
+
+| Rule | Decision |
+|---|---|
+| Who is a participant | A member still `JOINING` (seat claimed through join, never connected) holds a seat and counts toward capacity, but is left out of `participants` in `SNAPSHOT` and `PRESENCE`. `HANDOFF_PENDING` counts as `CONNECTED` |
+| Host command rate limit | The 5/s limit is a per-socket token bucket. Only the host can send these commands, and the host has one socket, so per socket is per party |
+| `INVALID_COMMAND` text | `ERROR.message` is always a short user-facing sentence the client can display as is (e.g. "That title isn't available in your region."). Never a raw internal error message, internal code, or stack trace. Clients switch on `code` |
+| `serverTime` | `PONG` and `SNAPSHOT` `serverTime` = node clock + an offset to Redis `TIME`, resampled every 30s. It matches anchors (written in Redis time) without a Redis call per `PING` |
+| Connect failures | Party state gone → close `4403`. Redis unreachable during connect → close `1013` (try again later) |
+| Presence ahead of plan 007 | `SELECT_CONTENT` emits one `PRESENCE UPDATED` per member (ready reset), ahead of the rest of presence (heartbeats, `STATUS`, `JOINED`/`LEFT` from realtime) in plan 007 |
+
 ## 9. External dependencies (mocked for this submission)
 
 Catalog, identity, entitlement, and DRM are owned by other teams in
@@ -231,7 +264,8 @@ still execute and call the mock.
 | Port | Mock behaviour | Production |
 |---|---|---|
 | `CatalogPort` | Seeded JSON, ~8 CC-licensed titles with HLS URLs | Catalog service |
-| `IdentityPort` | Email-only registration, issues HS256 JWT with `sub` and `role` claims; admin accounts come from seed data only | Identity service; we only verify tokens |
+| `IdentityPort` | Email-only registration, issues HS256 JWT with `sub` and `role` claims; admin accounts come from seed data only; accounts persisted in the `identity_mock` schema | Identity service; we only verify tokens |
+| `PlaybackPort` | Returns the catalog's `playbackUrl` with a 1h expiry | Playback service: signed, per-user, short-lived URLs |
 | `EntitlementPort` | Subscription flag from a seeded user list | Subscription/rights service |
 | `DrmPort` | Disabled — clear HLS | Party-scoped, time-boxed licences |
 

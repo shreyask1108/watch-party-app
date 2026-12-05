@@ -1,0 +1,375 @@
+// Package store is the realtime service's access to live party state in Redis
+// (specs/technical/000-architecture.md §5–§6). Every mutation is a Lua script
+// on one party's keys; no script touches a global timer set (000 §6).
+package store
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+	protocol "github.com/shreyask1108/watch-party-app/packages/protocol/go"
+)
+
+const (
+	// PartyTTL is refreshed on every state write (000 §6).
+	PartyTTL = 6 * time.Hour
+	// EndedTTL is the shortened TTL once a party ends (002 §9 step 5).
+	EndedTTL = time.Hour
+
+	seatReconnect  = "seat:reconnect"
+	graceDeadlines = "grace:deadlines"
+	contentEnds    = "content:ends"
+	idleDeadlines  = "idle:deadlines"
+)
+
+// Channel is the party's pub/sub channel. The id is a literal hash tag, so all
+// of a party's keys share one cluster slot (000 §6).
+func Channel(pid string) string { return "party:{" + pid + "}" }
+
+func stateKey(pid string) string       { return Channel(pid) + ":state" }
+func membersKey(pid string) string     { return Channel(pid) + ":members" }
+func profilesKey(pid string) string    { return Channel(pid) + ":profiles" }
+func rebroadcastKey(pid string) string { return Channel(pid) + ":rebroadcast" }
+func ticketKey(ticket string) string   { return "wsticket:" + ticket }
+
+//go:embed lua/*.lua
+var luaFS embed.FS
+
+func script(name string) *redis.Script {
+	src, err := luaFS.ReadFile("lua/" + name)
+	if err != nil {
+		panic(err)
+	}
+	return redis.NewScript(string(src))
+}
+
+var (
+	connectScript       = script("connect.lua")
+	applyCmdScript      = script("apply_cmd.lua")
+	selectContentScript = script("select_content.lua")
+	endPartyScript      = script("end_party.lua")
+)
+
+// Rejection is a script's refusal, carrying the protocol error code to send.
+type Rejection struct{ Code protocol.ErrorCode }
+
+func (r *Rejection) Error() string { return string(r.Code) }
+
+// Connect outcomes that close the socket (002 §2).
+var (
+	ErrNoTicket       = errors.New("ticket missing or used")
+	ErrNotMember      = errors.New("not a member")
+	ErrDeviceMismatch = errors.New("seat held by another device")
+)
+
+// Store wraps a Redis client. UniversalClient so cluster mode works unchanged.
+type Store struct {
+	rdb redis.UniversalClient
+}
+
+func New(rdb redis.UniversalClient) *Store { return &Store{rdb: rdb} }
+
+// Client exposes the Redis client for pub/sub.
+func (s *Store) Client() redis.UniversalClient { return s.rdb }
+
+func (s *Store) Ping(ctx context.Context) error { return s.rdb.Ping(ctx).Err() }
+
+// Now is Redis TIME in epoch ms: the clock every anchor is written in.
+func (s *Store) Now(ctx context.Context) (int64, error) {
+	t, err := s.rdb.Time(ctx).Result()
+	if err != nil {
+		return 0, err
+	}
+	return t.UnixMilli(), nil
+}
+
+// Ticket is the payload written by the party service on join (003 §5 step 7).
+type Ticket struct {
+	Pid         string `json:"pid"`
+	UserId      string `json:"userId"`
+	DeviceId    string `json:"deviceId"`
+	DisplayName string `json:"displayName"`
+}
+
+// RedeemTicket is GETDEL: a ticket works once (002 §2 step 2).
+func (s *Store) RedeemTicket(ctx context.Context, ticket string) (Ticket, error) {
+	raw, err := s.rdb.GetDel(ctx, ticketKey(ticket)).Result()
+	if errors.Is(err, redis.Nil) {
+		return Ticket{}, ErrNoTicket
+	}
+	if err != nil {
+		return Ticket{}, err
+	}
+	var t Ticket
+	if err := json.Unmarshal([]byte(raw), &t); err != nil || t.Pid == "" || t.UserId == "" {
+		return Ticket{}, ErrNoTicket
+	}
+	return t, nil
+}
+
+// Connect marks the member connected and records their profile (002 §2 steps 4–5).
+func (s *Store) Connect(ctx context.Context, t Ticket) error {
+	res, err := connectScript.Run(ctx, s.rdb,
+		[]string{stateKey(t.Pid), membersKey(t.Pid), profilesKey(t.Pid)},
+		t.UserId, t.DeviceId, t.DisplayName, int64(PartyTTL.Seconds())).StringSlice()
+	if err != nil {
+		return err
+	}
+	switch res[0] {
+	case "OK":
+	case "NO_STATE", "NOT_MEMBER":
+		return ErrNotMember
+	case "DEVICE_MISMATCH":
+		return ErrDeviceMismatch
+	default:
+		return fmt.Errorf("connect.lua returned %q", res[0])
+	}
+	// Outside the script: the timer set lives on another slot (000 §6).
+	return s.rdb.ZRem(ctx, seatReconnect, t.Pid+":"+t.UserId).Err()
+}
+
+// Snapshot is everything SNAPSHOT needs from Redis, read in one round trip.
+type Snapshot struct {
+	State        protocol.PartyState
+	Participants []protocol.Participant
+	Content      *protocol.Content
+}
+
+// ReadSnapshot reads state, members, and profiles together. All three share a
+// slot, so one pipeline reaches one node.
+func (s *Store) ReadSnapshot(ctx context.Context, pid string) (Snapshot, error) {
+	pipe := s.rdb.Pipeline()
+	stateCmd := pipe.HGetAll(ctx, stateKey(pid))
+	membersCmd := pipe.HGetAll(ctx, membersKey(pid))
+	profilesCmd := pipe.HGetAll(ctx, profilesKey(pid))
+	if _, err := pipe.Exec(ctx); err != nil {
+		return Snapshot{}, err
+	}
+	fields := stateCmd.Val()
+	if len(fields) == 0 {
+		return Snapshot{}, ErrNotMember
+	}
+	state := decodeState(fields)
+	content, err := decodeContent(fields["content"])
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return Snapshot{
+		State:        state,
+		Participants: participants(membersCmd.Val(), profilesCmd.Val(), state.HostUserId),
+		Content:      content,
+	}, nil
+}
+
+// ReadState reads the state hash alone.
+func (s *Store) ReadState(ctx context.Context, pid string) (protocol.PartyState, bool, error) {
+	fields, err := s.rdb.HGetAll(ctx, stateKey(pid)).Result()
+	if err != nil || len(fields) == 0 {
+		return protocol.PartyState{}, false, err
+	}
+	return decodeState(fields), true, nil
+}
+
+// ReadParticipants returns the participant list (for PRESENCE after SELECT_CONTENT).
+func (s *Store) ReadParticipants(ctx context.Context, pid string, hostUserId string) ([]protocol.Participant, error) {
+	pipe := s.rdb.Pipeline()
+	membersCmd := pipe.HGetAll(ctx, membersKey(pid))
+	profilesCmd := pipe.HGetAll(ctx, profilesKey(pid))
+	if _, err := pipe.Exec(ctx); err != nil {
+		return nil, err
+	}
+	return participants(membersCmd.Val(), profilesCmd.Val(), hostUserId), nil
+}
+
+// ApplyCmd runs apply_cmd.lua (002 §3.3). seekMs is required for SEEK.
+func (s *Store) ApplyCmd(ctx context.Context, pid, userId string, action protocol.CommandAction, seekMs *int64) (protocol.PartyState, error) {
+	seek := ""
+	if seekMs != nil {
+		seek = strconv.FormatInt(*seekMs, 10)
+	}
+	return runStateScript(ctx, s.rdb, applyCmdScript, []string{stateKey(pid)},
+		userId, string(action), seek, int64(PartyTTL.Seconds()))
+}
+
+// SelectContent runs select_content.lua (002 §3.5 steps 3–4).
+func (s *Store) SelectContent(ctx context.Context, pid, userId string, c protocol.Content) (protocol.PartyState, error) {
+	meta, err := json.Marshal(c)
+	if err != nil {
+		return protocol.PartyState{}, err
+	}
+	return runStateScript(ctx, s.rdb, selectContentScript, []string{stateKey(pid), profilesKey(pid)},
+		userId, c.Id, c.DurationMs, string(meta), int64(PartyTTL.Seconds()))
+}
+
+// Ended is the outcome of EndParty: the final state and the peak to report.
+type Ended struct {
+	State            protocol.PartyState
+	PeakParticipants int64
+}
+
+// EndParty runs end_party.lua, then removes the party from every timer set as
+// separate commands (002 §9, 000 §6). userId "" is a system end.
+func (s *Store) EndParty(ctx context.Context, pid, userId string) (Ended, error) {
+	fields, err := runScript(ctx, s.rdb, endPartyScript,
+		[]string{stateKey(pid), membersKey(pid), profilesKey(pid)},
+		userId, int64(EndedTTL.Seconds()))
+	if err != nil {
+		return Ended{}, err
+	}
+	pipe := s.rdb.Pipeline()
+	pipe.ZRem(ctx, graceDeadlines, pid)
+	pipe.ZRem(ctx, contentEnds, pid)
+	pipe.ZRem(ctx, idleDeadlines, pid)
+	// seat:reconnect entries are "pid:uid"; the seats sweeper discards stale ones.
+	if _, err := pipe.Exec(ctx); err != nil {
+		return Ended{}, err
+	}
+	peak, _ := strconv.ParseInt(fields["peak_participants"], 10, 64)
+	return Ended{State: decodeState(fields), PeakParticipants: peak}, nil
+}
+
+// ClaimRebroadcast elects this node to republish the party's state for the
+// next interval: SET NX PX (002 §4).
+func (s *Store) ClaimRebroadcast(ctx context.Context, pid string, interval time.Duration) (bool, error) {
+	return s.rdb.SetNX(ctx, rebroadcastKey(pid), "1", interval).Result()
+}
+
+// Publish sends one channel envelope (002 §4).
+func (s *Store) Publish(ctx context.Context, pid string, envelope []byte) error {
+	return s.rdb.Publish(ctx, Channel(pid), envelope).Err()
+}
+
+func runStateScript(ctx context.Context, rdb redis.UniversalClient, sc *redis.Script, keys []string, args ...any) (protocol.PartyState, error) {
+	fields, err := runScript(ctx, rdb, sc, keys, args...)
+	if err != nil {
+		return protocol.PartyState{}, err
+	}
+	return decodeState(fields), nil
+}
+
+// runScript runs a script that returns {'OK', field, value, ...} or {code}.
+func runScript(ctx context.Context, rdb redis.UniversalClient, sc *redis.Script, keys []string, args ...any) (map[string]string, error) {
+	res, err := sc.Run(ctx, rdb, keys, args...).StringSlice()
+	if err != nil {
+		return nil, err
+	}
+	switch res[0] {
+	case "OK":
+	case "NO_STATE":
+		return nil, &Rejection{Code: protocol.ErrorPartyEnded}
+	default:
+		return nil, &Rejection{Code: protocol.ErrorCode(res[0])}
+	}
+	fields := make(map[string]string, (len(res)-1)/2)
+	for i := 1; i+1 < len(res); i += 2 {
+		fields[res[i]] = res[i+1]
+	}
+	return fields, nil
+}
+
+// decodeState maps the state hash (000 §5.1) to PartyState. Empty fields travel as null.
+func decodeState(f map[string]string) protocol.PartyState {
+	return protocol.PartyState{
+		Status:                   protocol.PartyStatus(f["status"]),
+		ContentId:                optString(f["content_id"]),
+		DurationMs:               integer(f["duration_ms"]),
+		PositionMs:               integer(f["position_ms"]),
+		AnchorAt:                 integer(f["anchor_at"]),
+		Seq:                      integer(f["seq"]),
+		HostUserId:               f["host_user_id"],
+		Capacity:                 integer(f["capacity"]),
+		HostAbsentSince:          optInt(f["host_absent_since"]),
+		GraceDeadline:            optInt(f["grace_deadline"]),
+		PositionAtHostDisconnect: optInt(f["position_at_host_disconnect"]),
+	}
+}
+
+func decodeContent(raw string) (*protocol.Content, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var c protocol.Content
+	if err := json.Unmarshal([]byte(raw), &c); err != nil {
+		return nil, fmt.Errorf("state content: %w", err)
+	}
+	return &c, nil
+}
+
+type profile struct {
+	DisplayName string `json:"displayName"`
+	Muted       bool   `json:"muted"`
+	Ready       bool   `json:"ready"`
+}
+
+// participants joins members (seat and presence) with profiles (name, mute,
+// ready). A member still JOINING has claimed a seat but not connected, so is
+// not yet in the room.
+func participants(members, profiles map[string]string, hostUserId string) []protocol.Participant {
+	out := make([]protocol.Participant, 0, len(members))
+	for uid, value := range members {
+		parts := strings.SplitN(value, "|", 3)
+		status := ""
+		if len(parts) > 1 {
+			status = parts[1]
+		}
+		if status == "JOINING" {
+			continue
+		}
+		var p profile
+		if raw, ok := profiles[uid]; ok {
+			_ = json.Unmarshal([]byte(raw), &p)
+		}
+		out = append(out, protocol.Participant{
+			UserId:      uid,
+			DisplayName: p.DisplayName,
+			IsHost:      uid == hostUserId,
+			Muted:       p.Muted,
+			Presence:    presence(status),
+			Ready:       p.Ready,
+		})
+	}
+	return out
+}
+
+// presence maps a member status to Participant.presence. A pending hand-off is
+// still in the room.
+func presence(status string) protocol.Presence {
+	switch status {
+	case "RECONNECTING":
+		return protocol.PresenceReconnecting
+	case "BUFFERING":
+		return protocol.PresenceBuffering
+	default:
+		return protocol.PresenceConnected
+	}
+}
+
+func integer(s string) int64 {
+	n, _ := strconv.ParseInt(s, 10, 64)
+	return n
+}
+
+func optInt(s string) *int64 {
+	if s == "" {
+		return nil
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return nil
+	}
+	return &n
+}
+
+func optString(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}

@@ -3,6 +3,7 @@ package com.watchparty.party.live;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.watchparty.party.ids.Tokens;
+import com.watchparty.party.ports.Title;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -39,19 +40,29 @@ public class LiveParty {
   }
 
   /** Initial state written on create and on rehydration (§3 step 9, §5.1). */
-  public record Seed(
-      long partyId, String hostUserId, int capacity, String contentId, long durationMs) {
+  public record Seed(long partyId, String hostUserId, int capacity, Optional<Title> content) {
     String status() {
-      return contentId == null ? "LOBBY" : "READY";
+      return content.isEmpty() ? "LOBBY" : "READY";
     }
   }
+
+  /**
+   * The state hash's {@code content} field: metadata only, never a playback URL
+   * (002-realtime-service.md §1.3).
+   */
+  record ContentMeta(String id, String title, long durationMs, String posterUrl) {}
 
   /** Writes state if absent. Returns true if this call wrote it. */
   public boolean seedState(Seed seed) {
     Map<String, String> fields = new LinkedHashMap<>();
+    Optional<Title> t = seed.content();
     fields.put("status", seed.status());
-    fields.put("content_id", seed.contentId() == null ? "" : seed.contentId());
-    fields.put("duration_ms", Long.toString(seed.durationMs()));
+    fields.put("content_id", t.map(Title::id).orElse(""));
+    fields.put("duration_ms", Long.toString(t.map(Title::durationMs).orElse(0L)));
+    fields.put(
+        "content",
+        t.map(c -> toJson(new ContentMeta(c.id(), c.title(), c.durationMs(), c.posterUrl())))
+            .orElse(""));
     fields.put("position_ms", "0");
     fields.put("anchor_at", "0");
     fields.put("seq", "0");
@@ -60,6 +71,7 @@ public class LiveParty {
     fields.put("host_absent_since", "");
     fields.put("grace_deadline", "");
     fields.put("position_at_host_disconnect", "");
+    fields.put("peak_participants", "0");
     List<String> args = new ArrayList<>();
     args.add(Long.toString(PARTY_TTL.toSeconds()));
     fields.forEach(
@@ -141,23 +153,30 @@ public class LiveParty {
     };
   }
 
-  /** {@code release_seat.lua}: true if the user held a seat. */
+  /**
+   * {@code release_seat.lua}, then {@code ZREM seat:reconnect} as a separate command: no script
+   * touches both a party key and a timer set (000-architecture.md §6). True if the user held a seat.
+   */
   public boolean releaseSeat(long pid, String userId) {
     Long removed =
         redis.execute(
-            RELEASE_SEAT,
-            List.of(RedisKeys.members(pid), RedisKeys.SEAT_RECONNECT),
-            userId,
-            RedisKeys.seatReconnectMember(pid, userId));
+            RELEASE_SEAT, List.of(RedisKeys.members(pid), RedisKeys.profiles(pid)), userId);
+    redis.opsForZSet().remove(RedisKeys.SEAT_RECONNECT, RedisKeys.seatReconnectMember(pid, userId));
     return removed != null && removed == 1;
   }
 
-  /** Single-use WebSocket ticket, {@code SET wsticket:{t} "pid:uid:device" EX 60} (§5 step 7). */
-  public String issueTicket(long pid, String userId, String deviceId) {
+  /** Ticket payload read by the realtime service (002-realtime-service.md §2). */
+  record Ticket(String pid, String userId, String deviceId, String displayName) {}
+
+  /** Single-use WebSocket ticket, {@code SET wsticket:{t} <json> EX 60} (§5 step 7). */
+  public String issueTicket(long pid, String userId, String deviceId, String displayName) {
     String ticket = Tokens.random128();
     redis
         .opsForValue()
-        .set(RedisKeys.wsTicket(ticket), pid + ":" + userId + ":" + deviceId, TICKET_TTL);
+        .set(
+            RedisKeys.wsTicket(ticket),
+            toJson(new Ticket(Long.toString(pid), userId, deviceId, displayName)),
+            TICKET_TTL);
     return ticket;
   }
 
@@ -181,8 +200,12 @@ public class LiveParty {
       envelope.put("target", target);
     }
     envelope.put("message", message);
+    redis.convertAndSend(RedisKeys.channel(pid), toJson(envelope));
+  }
+
+  private String toJson(Object value) {
     try {
-      redis.convertAndSend(RedisKeys.channel(pid), json.writeValueAsString(envelope));
+      return json.writeValueAsString(value);
     } catch (JsonProcessingException e) {
       throw new IllegalStateException(e);
     }

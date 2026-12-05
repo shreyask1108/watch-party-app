@@ -42,7 +42,12 @@ class CreatePartyIT extends IntegrationTest {
     Map<Object, Object> state = redis.opsForHash().entries("party:{" + pid + "}:state");
     assertThat(state).containsEntry("status", "READY").containsEntry("seq", "0")
         .containsEntry("host_user_id", "u_asha").containsEntry("capacity", "20")
-        .containsEntry("duration_ms", "634584").containsEntry("content_id", "bbb");
+        .containsEntry("duration_ms", "634584").containsEntry("content_id", "bbb")
+        .containsEntry("peak_participants", "0");
+    // Metadata only: a playback URL never goes into shared state (002 §1.3).
+    assertThat(json(state.get("content"))).isEqualTo(json(
+        "{\"id\":\"bbb\",\"title\":\"Big Buck Bunny\",\"durationMs\":634584,"
+            + "\"posterUrl\":\"" + posterOf("bbb") + "\"}"));
     assertThat(redis.getExpire("party:{" + pid + "}:state")).isPositive();
     String token = url.substring(url.lastIndexOf('/') + 1);
     assertThat(redis.opsForValue().get("invite:" + token)).isEqualTo(Long.toString(pid));
@@ -56,6 +61,8 @@ class CreatePartyIT extends IntegrationTest {
     Api.Res r = api.createRaw(api.login(ASHA), body(5, null), "k");
     assertThat(r.status()).isEqualTo(201);
     assertThat(r.body().get("status").asText()).isEqualTo("LOBBY");
+    long pid = Long.parseLong(r.body().get("partyId").asText());
+    assertThat(redis.opsForHash().get("party:{" + pid + "}:state", "content")).isEqualTo("");
   }
 
   /** AC-12. */
@@ -196,5 +203,9 @@ class CreatePartyIT extends IntegrationTest {
     Api.Party p = api.create(asha, 5, "bbb");
     redis.delete(List.of("party:{" + p.id() + "}:state", "invite:" + p.inviteToken()));
     assertThat(api.join(api.login(KABIR), p, "dev1").status()).isEqualTo(200);
+    String state = "party:{" + p.id() + "}:state";
+    assertThat(json(redis.opsForHash().get(state, "content")).get("title").asText())
+        .isEqualTo("Big Buck Bunny");
+    assertThat(redis.opsForHash().get(state, "peak_participants")).isEqualTo("1");
   }
 }

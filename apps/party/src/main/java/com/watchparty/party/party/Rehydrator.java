@@ -3,6 +3,7 @@ package com.watchparty.party.party;
 import com.watchparty.party.live.LiveParty;
 import com.watchparty.party.ports.CatalogPort;
 import com.watchparty.party.ports.Title;
+import java.util.Optional;
 import org.springframework.stereotype.Component;
 
 /**
@@ -34,10 +35,9 @@ class Rehydrator {
         sleep();
       }
     }
-    long durationMs =
-        row.contentId() == null ? 0 : catalog.get(row.contentId()).map(Title::durationMs).orElse(0L);
-    live.seedState(
-        new LiveParty.Seed(row.id(), row.hostUserId(), row.capacity(), row.contentId(), durationMs));
+    Optional<Title> content =
+        Optional.ofNullable(row.contentId()).flatMap(catalog::get);
+    live.seedState(new LiveParty.Seed(row.id(), row.hostUserId(), row.capacity(), content));
     live.setInvite(row.inviteToken(), row.id());
   }
 

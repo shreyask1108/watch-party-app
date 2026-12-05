@@ -1,6 +1,11 @@
 package com.watchparty.party.support;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.watchparty.party.events.EventPublisher;
+import java.io.IOException;
+import java.nio.file.Path;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -21,6 +26,7 @@ import org.springframework.test.context.DynamicPropertySource;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(IntegrationTest.Events.class)
 public abstract class IntegrationTest {
+  private static final ObjectMapper JSON = new ObjectMapper();
   public static final String ASHA = "asha@example.test"; // subscriber
   public static final String RAVI = "ravi@example.test"; // subscriber
   public static final String KABIR = "kabir@example.test"; // non-subscriber
@@ -63,6 +69,27 @@ public abstract class IntegrationTest {
             });
     events().clear();
     api = new Api(port);
+  }
+
+  protected static JsonNode json(Object raw) {
+    try {
+      return JSON.readTree(raw.toString());
+    } catch (JsonProcessingException e) {
+      throw new AssertionError(e);
+    }
+  }
+
+  protected static String posterOf(String contentId) {
+    try {
+      for (JsonNode t : JSON.readTree(Path.of("../../adapters/mock/catalog.json").toFile())) {
+        if (t.get("id").asText().equals(contentId)) {
+          return t.get("posterUrl").asText();
+        }
+      }
+    } catch (IOException e) {
+      throw new AssertionError(e);
+    }
+    throw new AssertionError("no title " + contentId);
   }
 
   protected long members(long partyId) {

@@ -173,10 +173,7 @@ public class CreatePartyService {
     // 9. After commit, seed Redis. A failure here costs latency, not the party: the first join
     // rehydrates from Postgres (§5.1).
     try {
-      live.seedState(
-          new LiveParty.Seed(
-              partyId, userId, req.capacity(), req.contentId(),
-              title.map(Title::durationMs).orElse(0L)));
+      live.seedState(new LiveParty.Seed(partyId, userId, req.capacity(), title));
       live.setInvite(token, partyId);
     } catch (RuntimeException e) {
       log.warn("party {} created; Redis seed failed, join will rehydrate: {}", partyId, e.toString());

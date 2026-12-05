@@ -223,12 +223,12 @@ type Participant struct {
 	Ready       bool     `json:"ready"`
 }
 
+// Content is metadata only: each viewer fetches its own playback URL (003 §9d).
 type Content struct {
-	Id          string `json:"id"`
-	Title       string `json:"title"`
-	DurationMs  int64  `json:"durationMs"`
-	PosterUrl   string `json:"posterUrl"`
-	PlaybackUrl string `json:"playbackUrl"`
+	Id         string `json:"id"`
+	Title      string `json:"title"`
+	DurationMs int64  `json:"durationMs"`
+	PosterUrl  string `json:"posterUrl"`
 }
 
 type ChatMessage struct {
