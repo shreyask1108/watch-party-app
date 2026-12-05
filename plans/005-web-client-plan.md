@@ -46,8 +46,8 @@ Approved by the user at the start of this plan, committed before the code:
   invite tokens kept per party for re-join (005 §8a, §8b, §9)
 
 Party-service work these require:
-- [ ] Register accepts optional `displayName`
-- [ ] `createdToday` in `GET /v1/me/parties`
+- [x] Register accepts optional `displayName`
+- [x] `createdToday` in `GET /v1/me/parties`
 
 ## Tests
 - Component tests for host vs participant capability rendering

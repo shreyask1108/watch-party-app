@@ -50,7 +50,8 @@ public class MyPartiesService {
   public record Recent(
       String partyId, String title, Instant endedAt, String endReason, Integer peakParticipants) {}
 
-  public record MyParties(List<Open> open, List<Recent> recent) {}
+  /** {@code createdToday} uses the HOST_LIMIT calendar day, so Home can show both caps (§9a). */
+  public record MyParties(List<Open> open, int createdToday, List<Recent> recent) {}
 
   public MyParties list(String hostUserId) {
     List<Open> open = parties.openForHost(hostUserId).stream().map(this::open).toList();
@@ -67,7 +68,9 @@ public class MyPartiesService {
                         r.endReason(),
                         r.peakParticipants()))
             .toList();
-    return new MyParties(open, recent);
+    int createdToday =
+        parties.countCreatedSince(hostUserId, PartyRules.startOfToday(clock.instant()));
+    return new MyParties(open, createdToday, recent);
   }
 
   private Open open(PartyRow row) {

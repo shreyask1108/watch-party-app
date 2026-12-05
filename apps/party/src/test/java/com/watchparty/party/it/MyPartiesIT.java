@@ -66,6 +66,19 @@ class MyPartiesIT extends IntegrationTest {
     assertThat(recent.get(0).get("partyId").asText()).isEqualTo("1000");
   }
 
+  /** §9a: today's creates, ended ones included, for the daily-cap hero count. */
+  @Test
+  void createdTodayCountsEveryPartyCreatedToday() {
+    String ravi = api.login(RAVI);
+    assertThat(api.get("/v1/me/parties", ravi).body().get("createdToday").asInt()).isZero();
+    Api.Party ended = api.create(ravi, 5, null);
+    api.create(ravi, 5, null);
+    jdbc.update("UPDATE parties SET ended_at = now(), status = 'ENDED' WHERE id = ?", ended.id());
+    JsonNode body = api.get("/v1/me/parties", ravi).body();
+    assertThat(body.get("open")).hasSize(1);
+    assertThat(body.get("createdToday").asInt()).isEqualTo(2);
+  }
+
   @Test
   void participantsHaveNoList() {
     String asha = api.login(ASHA);
