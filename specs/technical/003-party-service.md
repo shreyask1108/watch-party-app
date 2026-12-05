@@ -61,6 +61,7 @@ content validation, feedback, and party finalization. Owns Postgres.
 |---|---|---|
 | `POST` | `/internal/content/validate` | Entitlement + `party_enabled` for SELECT_CONTENT |
 | `POST` | `/internal/parties/{id}/finalize` | Write `left_at`, `watched_ms`, `end_reason`, `peak_participants`; mark `ENDED` (§6a) |
+| `POST` | `/internal/parties/{id}/participants/{userId}/removed` | Host kicked a participant: `left_at`, `participant_left { KICKED }` (§6b) |
 
 ## 3. Create party
 
@@ -207,6 +208,7 @@ Guarded with `SET rehydrate:{pid} NX PX 5000`.
 ### 5.2 `claim_seat.lua`
 
 ```
+if SISMEMBER party:{pid}:kicked user_id: return KICKED   // removed by the host
 member = HGET members user_id
 if member exists:
   if member.device == device: return OK (rejoin, same seat)
@@ -283,6 +285,22 @@ set for every row where it is null, so no row is left open.
 
 Idempotent: a second call for an ended party changes nothing and returns
 `204`. Unknown party → `404 NOT_FOUND`.
+
+## 6b. Participant removed (internal)
+
+`POST /internal/parties/{id}/participants/{userId}/removed` → `204`
+
+Called by realtime after a host `KICK` (`002-realtime-service.md` §5), which
+has already released the seat. The party service stays the only writer of
+participant rows and participant events:
+
+- `participants.left_at = now()` where still null. This also ends the
+  user's playback-URL access (§9d)
+- Kafka `participant_left { reason: KICKED }`, only if `left_at` was set by
+  this call
+
+Idempotent: a repeat changes nothing and returns `204`. Unknown party →
+`404 NOT_FOUND`.
 
 ## 7. Feedback
 
@@ -481,6 +499,7 @@ contract: clients switch on `code`, never on HTTP status or message text.
 | `ADMIN_ACCOUNT` | 403 | Create, join: caller has `role = ADMIN` |
 | `SUBSCRIPTION_REQUIRED` | 403 | Create: caller is not a subscriber. Also a validate `reason` |
 | `INVALID_INVITE` | 403 | Join: token unknown, revoked, or for another party |
+| `KICKED` | 403 | Join, reconnect: the host removed this user from the party (`002` §5) |
 | `NOT_HOST` | 403 | Rotate: caller is not the host |
 | `NOT_PARTICIPANT` | 403 | Feedback: caller never joined the party. Playback: no open seat in a live party showing that title. Reconnect: caller holds no seat |
 | `REGION_RESTRICTED` | 422 create, 403 join and playback | Title not available in the caller's region. Also a validate `reason` |
@@ -537,6 +556,8 @@ contract: clients switch on `code`, never on HTTP status or message text.
 | ticket payload | ticket JSON carries `displayName` from identity |
 | playback URL | member of a party showing the title → URL; non-member, other title, or left → `403 NOT_PARTICIPANT` |
 | leave keeps mute | leave resets profile `ready`, keeps `muted` |
+| kicked | a user in `party:{pid}:kicked` gets `403 KICKED` on join and reconnect |
+| removed | `/removed` sets `left_at` and emits `participant_left { KICKED }` once; repeat → `204`, no event; playback URL refused after |
 | identity persisted | register, restart the adapter, login succeeds |
 | register display name | given name is used; blank or >40 chars → `400`; absent → derived from email |
 | created today | `createdToday` counts today's creates, including ended parties |

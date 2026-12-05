@@ -1,6 +1,6 @@
 # Plan 006 — Chat and Reactions
 
-**Status:** Approved
+**Status:** In progress
 **Implements:** `specs/technical/002-realtime-service.md` §5, §6; product FR-6
 **Branch:** `feat/006-chat-reactions`
 **Depends on:** 004, 005
@@ -18,6 +18,25 @@
       "load more", reaction bar and floating reaction animation
 - [ ] Client buffers inbound chat until snapshot is applied, merges by `msgId`
 - [ ] Render text escaped; never as HTML
+
+## Spec changes made before implementation
+Approved by the user at the start of this plan:
+- `MUTE { userId, muted: boolean }`: absolute, never a toggle (002 §1.1, §5)
+- A kick sticks: `party:{pid}:kicked`, refused by `claim_seat.lua` on join
+  and reconnect with `403 KICKED` (000 §6; 002 §5; 003 §5.2, §11)
+- Kick's durable record goes through the party service:
+  `POST /internal/parties/{id}/participants/{userId}/removed` sets `left_at`
+  and emits `participant_left { KICKED }` (003 §6b)
+
+Clarified in the spec where it was silent:
+- Chat errors carry `ref = clientMsgId`; the chat script touches one slot
+  and makes list order equal publish order (002 §5)
+- `msgId` uniqueness: realtime nodes lease Snowflake worker ids in Redis
+  (002 §5, 000 §6)
+- Chat history: JWT verified by realtime, response shape, routed same-origin
+  (002 §5)
+- `chat_sent` is published by realtime through its own Kafka producer
+- Host moderation controls in the room (005 §8.2, §9)
 
 ## Tests
 Spec §12: chat order across nodes, dedup. Plus: rate limit, code-point cap

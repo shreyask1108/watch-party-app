@@ -27,7 +27,8 @@ same schema.
 | `CMD` | `action: PLAY\|PAUSE\|SEEK`, `positionMs?`, `clientSeq` | **host** |
 | `SELECT_CONTENT` | `contentId` | **host** |
 | `END_PARTY` | — | **host** |
-| `MUTE` / `KICK` | `userId` | **host** |
+| `MUTE` | `userId`, `muted: boolean` | **host** |
+| `KICK` | `userId` | **host** |
 | `CHAT` | `clientMsgId`, `text` | any (not muted) |
 | `REACTION` | `reaction: ReactionId` | any |
 | `LEAVE` | — | any |
@@ -247,14 +248,28 @@ The party service publishes on this channel for hand-off and leave
 
 ## 5. Chat
 
+Every chat `ERROR` carries `ref = clientMsgId`, so the client can mark that
+pending message failed.
+
 1. Muted → `ERROR MUTED`
-2. Rate limit: token bucket, 5 per 10s per user
+2. Rate limit: token bucket, 5 per 10s per user (`ratelimit:chat:{uid}`, a
+   separate command: it is not a party key)
 3. Length ≤ 200 **code points** after trimming; strip control characters
 4. `SET chat:dedup:{pid}:{clientMsgId} 1 NX EX 300` — exists → drop silently
 5. Stamp `msgId` (Snowflake), `serverTs`, `displayName` (from `profiles`)
 6. `RPUSH party:{pid}:chat`, `LTRIM -1000 -1`
 7. `PUBLISH`
 8. Kafka: `chat_sent { pid, userId, ts }` — **metadata only, never text**
+
+Steps 1 (re-checked), 4, 6 and 7 run in one Lua script. `{pid}` in the dedup
+key is the literal party hash tag, so the script touches one slot, and the
+list order is exactly the publish order. `clientMsgId` is 1–64 characters;
+empty text after trimming → `ERROR INVALID_COMMAND`.
+
+`msgId` must be unique across nodes, because clients merge chat on it. Each
+node leases a Snowflake worker id at startup:
+`SET snowflake:worker:{n} {nodeId} NX EX 60` for the first free `n` in
+0–1023, renewed every 20s.
 
 Ordering: all keys of one party share a slot, so one Redis node assigns order
 and its pub/sub delivers FIFO to every subscriber. All clients see identical
@@ -263,6 +278,33 @@ order (AC-5).
 ### Load more
 `GET /v1/parties/{id}/chat?before={msgId}&limit=50` — served by the realtime
 service over HTTP, `LRANGE` backwards. Members only.
+
+- Auth: the same JWT as the party service (HS256, shared secret), verified
+  by realtime. Not a member (`party:{pid}:members`) → `403 NOT_PARTICIPANT`;
+  no or bad token → `401 UNAUTHORIZED`. Errors use 003 §11's shape
+- `200 { "messages": ChatMessage[] }`, oldest first: up to `limit` (1–50,
+  default 50) messages immediately before `before` in list order. No
+  `before` → the latest. A `before` no longer in the list (trimmed) → `[]`
+- The web app reaches it same-origin: its proxy sends exactly this path to
+  realtime, everything else under `/v1` to the party service
+
+### Moderation (host)
+`MUTE` and `KICK` are host-only (§3.1) and count toward the host command
+limit (§3.2). The target must be a current member and not the host → else
+`ERROR INVALID_COMMAND`.
+
+**`MUTE { userId, muted }`** sets `muted` on the target's profile (absolute,
+never a toggle, so a retry lands on the same state) and publishes
+`PRESENCE UPDATED`. A muted user can still react (§1.1). `muted` survives
+leave and rejoin (§1.3).
+
+**`KICK { userId }`**, in one Lua script on party keys:
+`SADD party:{pid}:kicked userId`, then `release_seat.lua`'s steps. Then, as
+separate steps: `ZREM seat:reconnect`; publish `PRESENCE LEFT` and a
+targeted `FORCE_DISCONNECT { KICKED }` (envelope §4); call the party
+service's `POST /internal/parties/{id}/participants/{userId}/removed`
+(`003-party-service.md` §6b). The kicked set makes removal stick: join and
+reconnect refuse that user for the party's lifetime.
 
 ## 6. Reactions
 
