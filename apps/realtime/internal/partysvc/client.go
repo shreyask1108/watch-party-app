@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 
 	protocol "github.com/shreyask1108/watch-party-app/packages/protocol/go"
@@ -58,10 +59,19 @@ func (c *Client) Finalize(ctx context.Context, partyId string, reason protocol.E
 	}, http.StatusNoContent, nil)
 }
 
+// Removed records a host kick durably (003 §6b). Idempotent on the server.
+func (c *Client) Removed(ctx context.Context, partyId, userId string) error {
+	return c.post(ctx, "/internal/parties/"+partyId+"/participants/"+url.PathEscape(userId)+"/removed",
+		nil, http.StatusNoContent, nil)
+}
+
 func (c *Client) post(ctx context.Context, path string, body any, want int, out any) error {
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return err
+	payload := []byte("{}")
+	if body != nil {
+		var err error
+		if payload, err = json.Marshal(body); err != nil {
+			return err
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, bytes.NewReader(payload))
 	if err != nil {

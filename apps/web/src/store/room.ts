@@ -1,5 +1,6 @@
-import type { Content, EndReason, Participant, PartyState, You } from '@watch-party/protocol';
+import type { Content, EndReason, Participant, PartyState, ReactionId, You } from '@watch-party/protocol';
 import { create } from 'zustand';
+import { emptyChat, type ChatLog } from '../party/chat';
 import type { SyncView } from '../sync/SyncEngine';
 
 /**
@@ -38,6 +39,12 @@ export interface RoomState {
   /** Rejected title pick, shown next to that title (005 §9). */
   contentError: { contentId: string; message: string } | null;
   endReason: EndReason | null;
+  chat: ChatLog;
+  /** Older messages may exist on the server ("load more"). */
+  chatHasMore: boolean;
+  chatLoading: boolean;
+  /** Floating reactions currently animating; each key is unique. */
+  bursts: { key: number; reaction: ReactionId }[];
 }
 
 export const initialRoom: RoomState = {
@@ -57,6 +64,10 @@ export const initialRoom: RoomState = {
   notice: null,
   contentError: null,
   endReason: null,
+  chat: emptyChat,
+  chatHasMore: false,
+  chatLoading: false,
+  bursts: [],
 };
 
 export const useRoom = create<RoomState>(() => initialRoom);

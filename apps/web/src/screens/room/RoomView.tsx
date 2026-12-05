@@ -1,4 +1,4 @@
-import type { Participant, PartyStatus } from '@watch-party/protocol';
+import type { Participant, PartyStatus, ReactionId } from '@watch-party/protocol';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { formatTime, PRESENCE_LABEL, STATUS_LABEL } from '../../app/format';
@@ -7,7 +7,7 @@ import { DangerButton, PrimaryButton, SecondaryButton } from '../../components/B
 import { CatalogPicker } from '../../components/CatalogPicker';
 import { ChatPanel } from '../../components/ChatPanel';
 import { ErrorBanner } from '../../components/ErrorBanner';
-import { ReactionBar } from '../../components/ReactionBar';
+import { ReactionBar, ReactionLayer } from '../../components/ReactionBar';
 import { StatusPill } from '../../components/StatusPill';
 import type { RoomState } from '../../store/room';
 import type { TrackList } from '../../sync/HlsPlayerAdapter';
@@ -35,6 +35,12 @@ export interface RoomActions {
   retryPlayback(): void;
   selectAudio(id: number): void;
   selectSubtitle(id: number): void;
+  sendChat(text: string): void;
+  retryChat(clientMsgId: string): void;
+  loadMoreChat(): void;
+  react(id: ReactionId): void;
+  mute(userId: string, muted: boolean): void;
+  kick(userId: string): void;
 }
 
 export interface RoomViewProps {
@@ -65,6 +71,7 @@ export function RoomView({ room, partyTitle, inviteUrl, media, tracks, player, a
   const status = room.state?.status ?? null;
   const host = room.participants.find((p) => p.isHost);
   const hostName = host?.displayName || 'the host';
+  const me = room.participants.find((p) => p.userId === room.you?.userId);
 
   return (
     <div className="room">
@@ -110,6 +117,7 @@ export function RoomView({ room, partyTitle, inviteUrl, media, tracks, player, a
           <div className="player-slot">
             {player}
             <MainOverlay room={room} isHost={isHost} hostName={hostName} actions={actions} />
+            <ReactionLayer bursts={room.bursts} />
             {debug && <DebugOverlay room={room} />}
           </div>
 
@@ -144,12 +152,24 @@ export function RoomView({ room, partyTitle, inviteUrl, media, tracks, player, a
               <button type="button" className="link" onClick={actions.retryPlayback}>Retry</button>
             </div>
           )}
-          <ReactionBar />
+          <ReactionBar onReact={actions.react} disabled={room.phase !== 'live'} />
         </main>
 
         <aside className="room-aside">
-          <ParticipantList room={room} />
-          <ChatPanel />
+          <ParticipantList room={room} actions={actions} />
+          <ChatPanel
+            log={room.chat}
+            youId={room.you?.userId ?? null}
+            youName={me?.displayName ?? 'you'}
+            disabledReason={
+              me?.muted ? "You're muted in this party" : room.phase !== 'live' ? 'Connecting…' : null
+            }
+            hasMore={room.chatHasMore}
+            loading={room.chatLoading}
+            onSend={actions.sendChat}
+            onRetry={actions.retryChat}
+            onLoadMore={actions.loadMoreChat}
+          />
         </aside>
       </div>
 
@@ -288,7 +308,8 @@ function SyncPill({ room }: { room: RoomState }) {
   );
 }
 
-function ParticipantList({ room }: { room: RoomState }) {
+function ParticipantList({ room, actions }: { room: RoomState; actions: RoomActions }) {
+  const isHost = room.you?.isHost === true;
   const status = room.state?.status;
   // `ready` means nothing before there's content to be ready for (005 §8.3).
   const showReady = status === 'READY';
@@ -304,14 +325,42 @@ function ParticipantList({ room }: { room: RoomState }) {
       )}
       <ul className="people">
         {room.participants.map((p) => (
-          <li key={p.userId}>
+          <li key={p.userId} className="person">
             <AvatarChip
               userId={p.userId}
               name={p.displayName}
               isHost={p.isHost}
-              subtitle={showReady ? (p.ready ? 'Ready' : 'Loading…') : status === 'LOBBY' ? presenceInLobby(p) : PRESENCE_LABEL[p.presence]}
+              subtitle={
+                (p.muted ? 'Muted · ' : '') +
+                (showReady ? (p.ready ? 'Ready' : 'Loading…') : status === 'LOBBY' ? presenceInLobby(p) : PRESENCE_LABEL[p.presence])
+              }
               subtitleColor={p.presence === 'CONNECTED' ? undefined : '#D99A1E'}
             />
+            {/* Host moderation (005 §8.2): never on themselves, never for participants. */}
+            {isHost && p.userId !== room.you?.userId && (
+              <span className="moderation">
+                <button
+                  type="button"
+                  className="link"
+                  aria-label={`${p.muted ? 'Unmute' : 'Mute'} ${p.displayName}`}
+                  onClick={() => actions.mute(p.userId, !p.muted)}
+                >
+                  {p.muted ? 'Unmute' : 'Mute'}
+                </button>
+                <button
+                  type="button"
+                  className="link danger"
+                  aria-label={`Remove ${p.displayName}`}
+                  onClick={() => {
+                    if (window.confirm(`Remove ${p.displayName} from the party? They won't be able to rejoin.`)) {
+                      actions.kick(p.userId);
+                    }
+                  }}
+                >
+                  Remove
+                </button>
+              </span>
+            )}
           </li>
         ))}
       </ul>

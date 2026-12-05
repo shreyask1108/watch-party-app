@@ -218,12 +218,14 @@
       }
     },
     "MuteMessage": {
+      "description": "Host only. `muted` is absolute, never a toggle (002 §5).",
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "userId"],
+      "required": ["type", "userId", "muted"],
       "properties": {
         "type": { "const": "MUTE" },
-        "userId": { "type": "string" }
+        "userId": { "type": "string" },
+        "muted": { "type": "boolean" }
       }
     },
     "KickMessage": {

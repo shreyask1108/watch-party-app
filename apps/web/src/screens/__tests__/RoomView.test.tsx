@@ -36,7 +36,8 @@ function actions(): RoomActions {
   return {
     play: vi.fn(), pause: vi.fn(), seek: vi.fn(), selectContent: vi.fn(), endParty: vi.fn(), leave: vi.fn(),
     takeOver: vi.fn(), dismissNotice: vi.fn(), unmute: vi.fn(), retryPlayback: vi.fn(), selectAudio: vi.fn(),
-    selectSubtitle: vi.fn(),
+    selectSubtitle: vi.fn(), sendChat: vi.fn(), retryChat: vi.fn(), loadMoreChat: vi.fn(), react: vi.fn(),
+    mute: vi.fn(), kick: vi.fn(),
   };
 }
 
@@ -183,3 +184,97 @@ describe('debug overlay and prompts', () => {
     expect(a.unmute).toHaveBeenCalled();
   });
 });
+
+describe('chat (plan 006)', () => {
+  const xss = '<img src=x onerror="window.__pwned=1"><script>window.__pwned=1</script>';
+
+  it('renders message text inert, never as HTML', () => {
+    const { container } = renderWithRouterReturn(room(false, state('PLAYING'), {
+      chat: { messages: [{ msgId: '1', clientMsgId: 'c', userId: 'u_asha', displayName: 'Asha', text: xss, serverTs: 1 }], pending: [] },
+    }));
+    expect(screen.getByText(xss)).toBeTruthy();
+    expect(container.querySelector('.chat-list img, .chat-list script')).toBeNull();
+    expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
+  });
+
+  it('Enter sends; the draft clears', () => {
+    const a = show(room(false, state('PLAYING')));
+    const box = screen.getByLabelText('Message');
+    fireEvent.change(box, { target: { value: 'hello there' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(a.sendChat).toHaveBeenCalledWith('hello there');
+    expect((box as HTMLTextAreaElement).value).toBe('');
+  });
+
+  it('over 200 code points cannot be sent and shows the count', () => {
+    const a = show(room(false, state('PLAYING')));
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: '😀'.repeat(201) } });
+    expect(screen.getByText('201/200')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Enter' });
+    expect(a.sendChat).not.toHaveBeenCalled();
+  });
+
+  it('a muted participant cannot type', () => {
+    show(room(false, state('PLAYING'), { participants: [asha, { ...kabir, muted: true }] }));
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement;
+    expect(box.disabled).toBe(true);
+    expect(box.placeholder).toBe("You're muted in this party");
+  });
+
+  it('pending and failed sends; retry', () => {
+    const a = show(room(false, state('PLAYING'), {
+      chat: { messages: [], pending: [
+        { clientMsgId: 'p1', text: 'on its way', status: 'sending', error: null },
+        { clientMsgId: 'p2', text: 'did not go', status: 'failed', error: 'Slow down — try again in a moment' },
+      ] },
+    }));
+    expect(screen.getByText(/Sending…/)).toBeTruthy();
+    expect(screen.getByText(/Slow down — try again in a moment/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(a.retryChat).toHaveBeenCalledWith('p2');
+  });
+
+  it('load earlier messages when there are more', () => {
+    const a = show(room(false, state('PLAYING'), { chatHasMore: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
+    expect(a.loadMoreChat).toHaveBeenCalled();
+  });
+});
+
+describe('reactions and moderation (plan 006)', () => {
+  it('the bar sends reaction ids; bursts float over the player', () => {
+    const a = show(room(false, state('PLAYING'), { bursts: [{ key: 1, reaction: 'fire' }, { key: 2, reaction: 'heart' }] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fire' }));
+    expect(a.react).toHaveBeenCalledWith('fire');
+    expect(document.querySelectorAll('.reaction-layer .float')).toHaveLength(2);
+  });
+
+  it('the host can mute, unmute and remove others, never themselves', () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const a = show(room(true, state('PLAYING'), { participants: [asha, kabir, { ...ravi, muted: true }] }));
+    expect(screen.queryByRole('button', { name: 'Mute Asha' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Mute Kabir' }));
+    expect(a.mute).toHaveBeenCalledWith('u_kabir', true);
+    fireEvent.click(screen.getByRole('button', { name: 'Unmute Ravi' }));
+    expect(a.mute).toHaveBeenCalledWith('u_ravi', false);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Kabir' }));
+    expect(confirm).toHaveBeenCalled();
+    expect(a.kick).toHaveBeenCalledWith('u_kabir');
+    expect(screen.getByText(/Muted · /)).toBeTruthy();
+    confirm.mockRestore();
+  });
+
+  it('participants see no moderation controls', () => {
+    show(room(false, state('PLAYING')));
+    expect(screen.queryByRole('button', { name: /^(Mute|Unmute|Remove) / })).toBeNull();
+  });
+});
+
+function renderWithRouterReturn(r: RoomState) {
+  return renderWithRouter(
+    <RoomView room={r} partyTitle="x" inviteUrl="http://x/wp/t" media={{ positionMs: 0, durationMs: 1, autoplayMuted: false }}
+      tracks={{ audio: [], subtitles: [], audioId: -1, subtitleId: -1 }} player={<div />} actions={actions()} />,
+    fakeApi(),
+  );
+}

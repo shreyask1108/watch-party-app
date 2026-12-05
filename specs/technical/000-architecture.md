@@ -183,6 +183,7 @@ slot — required for multi-key Lua scripts and for a single ordering point.
 | `party:{pid}:members` | hash | `user_id → device_id\|status\|device_label` (label may be empty; shown only to that user) | 6h |
 | `party:{pid}:profiles` | hash | `user_id → {displayName, muted, ready}` (JSON). Written by realtime; survives leave so `muted` holds across rejoin | 6h |
 | `party:{pid}:chat` | list | Last 1000 messages (JSON) | 6h |
+| `party:{pid}:kicked` | set | Users the host removed; join and reconnect refuse them (`002` §5) | 6h |
 | `party:{pid}` | pub/sub channel | Fan-out of state, chat, presence | — |
 | `grace:deadlines` | sorted set | `party_id` scored by deadline | — |
 | `seat:reconnect` | sorted set | `pid:user_id` scored by seat-release deadline | — |
@@ -194,7 +195,8 @@ slot — required for multi-key Lua scripts and for a single ordering point.
 | `ratelimit:invite:{ip}` | counter | Invite preview limit, 30 per 60s window | 60s |
 | `rehydrate:{pid}` | string | Rehydration guard (`003-party-service.md` §5.1) | 5s |
 | `ratelimit:chat:{uid}` | token bucket | Chat rate limit | 10s |
-| `chat:dedup:{pid}:{client_msg_id}` | string | Duplicate send guard | 5m |
+| `chat:dedup:{pid}:{client_msg_id}` | string | Duplicate send guard; `{pid}` is the literal party hash tag | 5m |
+| `snowflake:worker:{n}` | string | Realtime node's Snowflake worker-id lease, `n` in 0–1023 | 60s, renewed |
 
 Hash-tag note: in party-scoped keys and the channel, `{pid}` is a literal
 hash tag — the party with id 1234 uses `party:{1234}:state` and channel

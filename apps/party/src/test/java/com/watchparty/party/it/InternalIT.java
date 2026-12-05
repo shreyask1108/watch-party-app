@@ -93,6 +93,30 @@ class InternalIT extends IntegrationTest {
         Integer.class, p.id())).isZero();
   }
 
+  /** §6b: the durable side of a kick, once. */
+  @Test
+  void removedClosesTheRowEmitsOnceAndEndsPlaybackAccess() {
+    Api.Party p = api.create(api.login(ASHA), 5, "bbb");
+    String kabir = api.login(KABIR);
+    api.join(kabir, p, "d");
+    assertThat(api.get("/v1/content/bbb/playback", kabir).status()).isEqualTo(200);
+    events().clear();
+
+    String path = "/internal/parties/" + p.id() + "/participants/u_kabir/removed";
+    assertThat(api.post(path, null, null).status()).isEqualTo(204);
+    assertThat(jdbc.queryForObject(
+        "SELECT left_at IS NOT NULL FROM participants WHERE party_id = ? AND user_id = 'u_kabir'",
+        Boolean.class, p.id())).isTrue();
+    assertThat(events().ofType("participant_left")).singleElement()
+        .satisfies(e -> assertThat(e.props()).containsEntry("reason", "KICKED"));
+    assertThat(api.get("/v1/content/bbb/playback", kabir).code()).isEqualTo("NOT_PARTICIPANT");
+
+    assertThat(api.post(path, null, null).status()).isEqualTo(204);
+    assertThat(events().ofType("participant_left")).hasSize(1);
+    assertThat(api.post("/internal/parties/424242/participants/u_kabir/removed", null, null).code())
+        .isEqualTo("NOT_FOUND");
+  }
+
   @Test
   void finalizeUnknownPartyIs404AndBadReasonIs400() {
     assertThat(api.post("/internal/parties/42/finalize", null,

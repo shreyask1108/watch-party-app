@@ -41,8 +41,16 @@ func (n *Node) handle(ctx context.Context, c *conn, data []byte) {
 		n.handleSelectContent(ctx, c, m)
 	case *protocol.EndPartyMessage:
 		n.handleEndParty(ctx, c)
+	case *protocol.ChatSendMessage:
+		n.handleChat(ctx, c, m)
+	case *protocol.ReactionMessage:
+		n.handleReaction(c, m)
+	case *protocol.MuteMessage:
+		n.handleMute(ctx, c, m)
+	case *protocol.KickMessage:
+		n.handleKick(ctx, c, m)
 	default:
-		// HEARTBEAT, STATUS, CHAT, REACTION, MUTE, KICK, LEAVE: plans 006–007.
+		// HEARTBEAT, STATUS, LEAVE: plan 007.
 	}
 }
 

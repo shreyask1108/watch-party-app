@@ -118,6 +118,7 @@ public class JoinService {
       case LiveParty.Claim.NoState n ->
           throw new ApiException(ErrorCode.UNAVAILABLE, "Please try again.");
       case LiveParty.Claim.NotMember n -> throw new IllegalStateException("join never checks membership");
+      case LiveParty.Claim.Kicked k -> throw kicked();
     }
     boolean newSeat = "NEW".equals(((LiveParty.Claim.Ok) claim).kind());
     // 6. Durable participant record. Give back a seat we just took if this fails.
@@ -170,6 +171,7 @@ public class JoinService {
       case LiveParty.Claim.Ended e -> throw PartyErrors.ended();
       case LiveParty.Claim.DeviceConflict d -> throw deviceConflict(d);
       case LiveParty.Claim.Full f -> throw new IllegalStateException("reconnect never adds a seat");
+      case LiveParty.Claim.Kicked k -> throw kicked();
     }
     // 4–5.
     String ticket = live.issueTicket(partyId, caller.userId(), req.deviceId(), user.displayName());
@@ -178,6 +180,10 @@ public class JoinService {
 
   private Response response(PartyRow row, String ticket) {
     return new Response(urls.ws(), ticket, row.title(), urls.invite(row.inviteToken()));
+  }
+
+  private static ApiException kicked() {
+    return new ApiException(ErrorCode.KICKED, "You were removed from this party.");
   }
 
   private static ApiException notParticipant() {

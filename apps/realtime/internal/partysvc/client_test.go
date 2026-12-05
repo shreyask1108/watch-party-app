@@ -20,7 +20,7 @@ func TestValidateAndFinalizeContracts(t *testing.T) {
 		switch r.URL.Path {
 		case "/internal/content/validate":
 			_, _ = w.Write([]byte(`{"ok":true,"content":{"id":"bbb","title":"Big Buck Bunny","durationMs":634584,"posterUrl":"https://p"}}`))
-		case "/internal/parties/42/finalize":
+		case "/internal/parties/42/finalize", "/internal/parties/42/participants/u_kabir/removed":
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -43,6 +43,9 @@ func TestValidateAndFinalizeContracts(t *testing.T) {
 
 	if err := c.Finalize(context.Background(), "7", protocol.EndReasonHostEnded, 0, nil); err == nil {
 		t.Fatal("finalize of an unknown party succeeded")
+	}
+	if err := c.Removed(context.Background(), "42", "u_kabir"); err != nil {
+		t.Fatalf("removed: %v", err)
 	}
 }
 

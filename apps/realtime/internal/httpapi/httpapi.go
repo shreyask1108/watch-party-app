@@ -9,6 +9,7 @@ import (
 // Node is what the routes need from a realtime node.
 type Node interface {
 	ServeWS(w http.ResponseWriter, r *http.Request)
+	ServeChatHistory(w http.ResponseWriter, r *http.Request)
 	Ready(ctx context.Context) error
 	MetricsHandler() http.Handler
 }
@@ -26,6 +27,8 @@ func NewMux(node Node) *http.ServeMux {
 	})
 	mux.Handle("GET /metrics", node.MetricsHandler())
 	mux.HandleFunc("GET /ws", node.ServeWS)
+	// Chat "load more" (002 §5); the web origin proxies exactly this path here.
+	mux.HandleFunc("GET /v1/parties/{id}/chat", node.ServeChatHistory)
 	return mux
 }
 

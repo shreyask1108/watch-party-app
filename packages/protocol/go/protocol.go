@@ -281,9 +281,11 @@ type EndPartyMessage struct {
 	Type MessageType `json:"type"`
 }
 
+// MuteMessage is host only. Muted is absolute, never a toggle (002 §5).
 type MuteMessage struct {
 	Type   MessageType `json:"type"`
 	UserId string      `json:"userId"`
+	Muted  bool        `json:"muted"`
 }
 
 type KickMessage struct {

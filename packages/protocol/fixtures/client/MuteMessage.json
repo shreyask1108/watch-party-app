@@ -1,1 +1,4 @@
-[{ "type": "MUTE", "userId": "u_kabir" }]
+[
+  { "type": "MUTE", "userId": "u_kabir", "muted": true },
+  { "type": "MUTE", "userId": "u_kabir", "muted": false }
+]

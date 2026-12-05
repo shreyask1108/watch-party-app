@@ -108,8 +108,8 @@ func (h *hub) count() int {
 	return n
 }
 
-// envelope is the channel payload (002 §4). message is delivered unchanged.
-type envelope struct {
+// inboundEnvelope is the channel payload (002 §4). message is delivered unchanged.
+type inboundEnvelope struct {
 	Target *struct {
 		UserId   string `json:"userId"`
 		DeviceId string `json:"deviceId"`
@@ -159,7 +159,7 @@ func (h *hub) confirm(pid string) {
 }
 
 func (h *hub) deliver(pid string, payload []byte, onDeliver func(string, int), onError func(error)) {
-	var env envelope
+	var env inboundEnvelope
 	if err := json.Unmarshal(payload, &env); err != nil || len(env.Message) == 0 {
 		onError(fmt.Errorf("party %s: bad envelope: %v", pid, err))
 		return
@@ -184,7 +184,11 @@ func (h *hub) deliver(pid string, payload []byte, onDeliver func(string, int), o
 	h.mu.Unlock()
 
 	for _, c := range targets {
-		c.enqueue(env.Message)
+		if head.Type == "FORCE_DISCONNECT" {
+			c.enqueueFinal(env.Message)
+		} else {
+			c.enqueue(env.Message)
+		}
 	}
 	onDeliver(head.Type, len(targets))
 }
