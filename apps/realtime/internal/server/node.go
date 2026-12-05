@@ -70,6 +70,15 @@ type Config struct {
 	// drain waits for sockets to leave before closing the rest (002 §11: 30s, 35s).
 	DrainHintSpread time.Duration
 	DrainWait       time.Duration
+	// Grace is the host-absence policy (002 §7.3: 300s, 60s after more
+	// than 3 absences in 10 min).
+	Grace store.Grace
+	// IdleAfter is how long CONTENT_ENDED may sit with no activity before
+	// the idle sweeper ends the party (002 §8: 15 min).
+	IdleAfter time.Duration
+	// EndedLinger is how long sockets stay open after PARTY_ENDED, so
+	// feedback can be submitted, before closing 1000 (002 §9: 10s).
+	EndedLinger time.Duration
 	// Now overrides server time (epoch ms) for timers and watch time. Tests
 	// use it to move time; production leaves it nil for the Redis-synced clock.
 	Now func() int64
@@ -118,6 +127,15 @@ func (c *Config) defaults() {
 	if c.DrainWait == 0 {
 		c.DrainWait = 35 * time.Second
 	}
+	if c.Grace == (store.Grace{}) {
+		c.Grace = store.DefaultGrace
+	}
+	if c.IdleAfter == 0 {
+		c.IdleAfter = 15 * time.Minute
+	}
+	if c.EndedLinger == 0 {
+		c.EndedLinger = 10 * time.Second
+	}
 }
 
 // maxMessageBytes bounds a client frame; the largest legitimate one is CHAT.
@@ -151,7 +169,7 @@ func New(cfg Config) *Node {
 	n := &Node{
 		cfg:     cfg,
 		store:   cfg.Store,
-		hub:     newHub(cfg.Store.Client()),
+		hub:     newHub(cfg.Store.Client(), cfg.EndedLinger),
 		metrics: newMetrics(),
 		clock:   &clock{now: cfg.Store.Now},
 		log:     cfg.Log,
@@ -159,7 +177,13 @@ func New(cfg Config) *Node {
 		cancel:  cancel,
 		token:   strconv.FormatUint(rand.Uint64(), 36),
 	}
-	n.sweepers = []sweeper{{name: "seats", run: n.sweepSeats}, {name: "liveness", run: n.sweepLiveness}}
+	n.sweepers = []sweeper{
+		{name: "seats", run: n.sweepSeats},
+		{name: "liveness", run: n.sweepLiveness},
+		{name: "grace", run: n.sweepGrace},
+		{name: "content", run: n.sweepContent},
+		{name: "idle", run: n.sweepIdle},
+	}
 	n.react = newReactions(cfg.ReactionWindow, func(pid string, m protocol.ReactionsMessage) { n.publish(n.bg, pid, m) })
 	return n
 }
@@ -288,9 +312,9 @@ func (n *Node) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ticket, err := n.store.RedeemTicket(ctx, r.URL.Query().Get("ticket"))
-	previous := ""
+	previous, hostId := "", ""
 	if err == nil {
-		previous, err = n.store.Connect(ctx, ticket, n.now())
+		previous, hostId, err = n.store.Connect(ctx, ticket, n.now())
 	}
 	switch {
 	case err == nil:
@@ -317,6 +341,7 @@ func (n *Node) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n.metrics.connections.Inc()
+	c.isHost = ticket.UserId == hostId
 	c.liveness = time.AfterFunc(n.cfg.HeartbeatTimeout, c.drop)
 	defer func() {
 		c.liveness.Stop()
@@ -340,6 +365,14 @@ func (n *Node) ServeWS(w http.ResponseWriter, r *http.Request) {
 			protocol.ForceDisconnectMessage{Type: protocol.TypeForceDisconnect, Reason: protocol.ForceDisconnectHandoff})
 	}
 
+	// Step 6: the host is back, so host grace ends; the snapshot below
+	// already shows it.
+	if c.isHost {
+		if err := n.hostReturned(ctx, ticket.Pid, ticket.UserId); err != nil {
+			n.log.Warn("host return failed", "party", ticket.Pid, "err", err)
+		}
+	}
+
 	snap, err := n.store.ReadSnapshot(ctx, ticket.Pid)
 	if err != nil {
 		n.log.Warn("snapshot failed", "party", ticket.Pid, "err", err)
@@ -356,7 +389,6 @@ func (n *Node) ServeWS(w http.ResponseWriter, r *http.Request) {
 		Content:      snap.Content,
 	}))
 	n.metrics.messagesOut.WithLabelValues(string(protocol.TypeSnapshot)).Inc()
-	c.isHost = ticket.UserId == snap.State.HostUserId
 	// Step 9: everyone already in the room learns of this arrival.
 	n.announce(ctx, ticket.Pid, protocol.PresenceEventJoined, snap.Participants, ticket.UserId)
 

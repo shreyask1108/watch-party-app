@@ -25,7 +25,8 @@ const (
 // Why a socket is ending, when the server knows. A socket that ends for one
 // of these reasons never starts a seat hold (002 §7.2, §10, §11).
 const (
-	endingDrain = "DRAIN"
+	endingDrain      = "DRAIN"
+	endingPartyEnded = "PARTY_ENDED"
 )
 
 const writeTimeout = 10 * time.Second

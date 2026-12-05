@@ -32,6 +32,13 @@ func (n *Node) handleHeartbeat(ctx context.Context, c *conn, m *protocol.Heartbe
 	}
 	if restored != nil {
 		n.publishPresence(ctx, c.ticket.Pid, protocol.PresenceEventUpdated, *restored)
+		// A host wrongly taken for gone (e.g. by the liveness sweeper) is
+		// plainly here: cancel the grace that started.
+		if restored.IsHost {
+			if err := n.hostReturned(ctx, c.ticket.Pid, c.ticket.UserId); err != nil {
+				n.log.Warn("host return failed", "party", c.ticket.Pid, "err", err)
+			}
+		}
 	}
 }
 
@@ -90,8 +97,8 @@ func (n *Node) handleLeave(ctx context.Context, c *conn) {
 
 // disconnected runs after a socket ends (002 §7.2). A drop holds the seat as
 // RECONNECTING for SeatHold; a socket the server ended (hand-off, second
-// tab, kick, leave, drain) does not. The host's seat is never put on the
-// seat timer: host absence is host grace (002 §7.3, plan 008).
+// tab, kick, leave, drain, party end) does not. The host's seat is never put
+// on the seat timer: a host drop starts host grace instead (002 §7.3).
 func (n *Node) disconnected(c *conn) {
 	if c.endingReason() != "" {
 		return
@@ -109,6 +116,9 @@ func (n *Node) disconnected(c *conn) {
 	}
 	if p != nil {
 		n.publishPresence(ctx, pid, protocol.PresenceEventUpdated, *p)
+		if c.isHost {
+			n.hostAbsent(ctx, pid, c.ticket.UserId)
+		}
 	}
 }
 

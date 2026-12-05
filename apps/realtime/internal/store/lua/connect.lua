@@ -5,7 +5,7 @@
 -- KEYS[4] party:{pid}:heartbeats
 -- ARGV[1] user_id  ARGV[2] device_id  ARGV[3] display name  ARGV[4] TTL seconds
 -- ARGV[5] now (server epoch ms)
--- Returns {'OK', previous status} | {'NO_STATE'} | {'NOT_MEMBER'} | {'DEVICE_MISMATCH'}.
+-- Returns {'OK', previous status, host_user_id} | {'NO_STATE'} | {'NOT_MEMBER'} | {'DEVICE_MISMATCH'}.
 -- A previous CONNECTED or BUFFERING means another tab on this device may still
 -- be open; the caller replaces it (002 §2).
 local state, members, profiles = KEYS[1], KEYS[2], KEYS[3]
@@ -30,4 +30,4 @@ redis.call('EXPIRE', profiles, ARGV[4])
 
 -- Hand-off complete (002 §10).
 redis.call('HDEL', state, 'expected_reconnect:' .. uid)
-return {'OK', previous or ''}
+return {'OK', previous or '', redis.call('HGET', state, 'host_user_id') or ''}

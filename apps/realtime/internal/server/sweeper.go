@@ -74,7 +74,7 @@ func (n *Node) sweepSeats(ctx context.Context, now int64) (int64, error) {
 // sweepLiveness catches members still marked CONNECTED or BUFFERING with no
 // heartbeat on any node for HeartbeatTimeout: their node died without
 // running its disconnect handling, or a drained client never came back. They
-// get the same seat hold as a drop (002 §7.1, §7.2, §8).
+// get the same seat hold as a drop, or host grace for the host (002 §7.1–§7.3, §8).
 func (n *Node) sweepLiveness(ctx context.Context, now int64) (int64, error) {
 	cutoff := now - n.cfg.HeartbeatTimeout.Milliseconds()
 	var lag int64
@@ -93,6 +93,10 @@ func (n *Node) sweepLiveness(ctx context.Context, now int64) (int64, error) {
 			}
 			if p != nil {
 				n.publishPresence(ctx, d.Pid, protocol.PresenceEventUpdated, *p)
+				// A host whose node died gets host grace, as a drop would (002 §7.3).
+				if p.IsHost {
+					n.hostAbsent(ctx, d.Pid, d.UserId)
+				}
 			}
 		}
 		if len(due) < sweepBatch || ctx.Err() != nil {
