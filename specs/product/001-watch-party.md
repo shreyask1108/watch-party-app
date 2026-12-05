@@ -85,6 +85,7 @@ A party has exactly one host. Host control cannot be transferred.
 ### FR-1 Party creation
 - Only users with an active subscription can create a party
 - Host sets capacity; system maximum is **100** participants
+- A subscriber may host **3 concurrent** parties and **10 per day**
 - Content may be selected at creation or later from a lobby state
 - Creation returns a shareable invite link
 - Non-subscribers attempting to create see an upsell (instrumented)
@@ -102,6 +103,8 @@ A party has exactly one host. Host control cannot be transferred.
 - Joining is permitted at any point while the party is live
 - Capacity is enforced atomically; seats are keyed on user, not connection
 - One account occupies one seat; a second device prompts for hand-off
+- A participant who disconnects keeps their seat for **60 seconds** in a
+  `RECONNECTING` state before it is released
 
 ### FR-4 Synchronization
 - Playback position is authoritative on the **server**; no client is the truth
@@ -157,6 +160,8 @@ A party has exactly one host. Host control cannot be transferred.
 - Region availability and age rating are enforced per participant
 - Participants' playback rights **derive from the host's entitlement**, scoped
   to the party and expiring with it
+- Participant video quality is capped at **720p** regardless of the host's
+  tier, so a party cannot be a route to free premium-quality playback
 
 ## 8. Acceptance criteria
 
@@ -216,12 +221,18 @@ claim about this feature's impact.
 
 ## 11. Open questions
 
-| # | Question | Default if unresolved |
+| # | Question | Status |
 |---|---|---|
-| 1 | Participant reconnect grace — zero (current decision) or ~60s seat hold? | Zero, per decision; flagged as a UX risk |
-| 2 | Participant video quality ceiling regardless of host tier? | Cap at 720p |
-| 3 | Optional "approve joiners" toggle for hosts? | Not in v1 |
-| 4 | Abuse cap on parties hosted per subscriber per period? | 3 concurrent, 10/day |
+| 1 | Playback behaviour during the host grace window — continue, pause, or pause with participant resume? | **Open** — blocks FR-7 and AC-8 |
+
+### Resolved
+
+| Question | Decision |
+|---|---|
+| Participant reconnect grace | 60s seat hold in `RECONNECTING` state |
+| Participant quality ceiling | Capped at 720p regardless of host tier |
+| "Approve joiners" host toggle | Not in v1 |
+| Host abuse cap | 3 concurrent parties, 10 per day |
 
 ## 12. Decision log
 
