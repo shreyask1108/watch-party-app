@@ -36,7 +36,7 @@ describe('ended toast (005 §8.8): third person, seen by everyone in the room', 
     ['HOST_ENDED', 'This party has ended · The host ended it'],
     ['HOST_TIMEOUT', 'This party has ended · The host was away too long'],
     ['IDLE', 'This party has ended · It went idle after the film'],
-    ['ABANDONED', 'This party has ended · Everyone left'],
+    ['ABANDONED', 'This party has ended · Nobody joined, so it closed'],
   ];
   it.each(table)('%s', (reason, copy) => {
     expect(endedToast(reason)).toBe(copy);

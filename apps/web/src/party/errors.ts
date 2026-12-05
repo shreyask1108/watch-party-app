@@ -73,7 +73,7 @@ export const END_REASON_COPY: Record<EndReason, string> = {
   HOST_ENDED: 'You ended it',
   HOST_TIMEOUT: 'Host away too long',
   IDLE: 'Idle after film',
-  ABANDONED: 'Everyone left',
+  ABANDONED: 'Nobody joined',
 };
 
 /** The live toast is seen in the room by everyone, so third person (005 §8.8). */
@@ -81,7 +81,7 @@ export const END_REASON_LIVE_COPY: Record<EndReason, string> = {
   HOST_ENDED: 'The host ended it',
   HOST_TIMEOUT: 'The host was away too long',
   IDLE: 'It went idle after the film',
-  ABANDONED: 'Everyone left',
+  ABANDONED: 'Nobody joined, so it closed',
 };
 
 /** The toast after a party ends (005 §8.8). */

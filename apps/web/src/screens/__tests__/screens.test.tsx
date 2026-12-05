@@ -76,7 +76,7 @@ describe('Home (005 §5)', () => {
   it('recently ended uses the EndReason wording', async () => {
     resetStores(subscriber);
     renderApp('/', fakeApi({ myParties: vi.fn(() => Promise.resolve(parties)) }));
-    for (const text of ['You ended it', 'Host away too long', 'Idle after film', 'Everyone left']) {
+    for (const text of ['You ended it', 'Host away too long', 'Idle after film', 'Nobody joined']) {
       expect(await screen.findByText(text)).toBeTruthy();
     }
   });
