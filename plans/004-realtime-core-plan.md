@@ -10,20 +10,21 @@ WebSocket connections, snapshot, host commands applied atomically in Redis,
 and cross-node fan-out. After this slice, playback state flows end to end.
 
 ## In scope
-- [ ] WebSocket server (`nhooyr.io/websocket` or `gorilla/websocket`) on `/ws`
-- [ ] Ticket redemption with `GETDEL`, close codes 4401/4403/4409 (§2)
-- [ ] Connection registry: party → local sockets; subscribe/unsubscribe on
+- [x] WebSocket server (`nhooyr.io/websocket` or `gorilla/websocket`) on `/ws`
+      — used `github.com/coder/websocket`, nhooyr.io/websocket's new home
+- [x] Ticket redemption with `GETDEL`, close codes 4401/4403/4409 (§2)
+- [x] Connection registry: party → local sockets; subscribe/unsubscribe on
       first/last local member
-- [ ] `SNAPSHOT` on connect (state, participants, chat placeholder `[]`,
+- [x] `SNAPSHOT` on connect (state, participants, chat placeholder `[]`,
       serverTime, `you`)
-- [ ] `PING`/`PONG`
-- [ ] `apply_cmd.lua` (§3.3) using Redis `TIME`; host authorization on every
+- [x] `PING`/`PONG`
+- [x] `apply_cmd.lua` (§3.3) using Redis `TIME`; host authorization on every
       message; 5/s command rate limit
-- [ ] `SELECT_CONTENT` calling party service `/internal/content/validate`
-- [ ] `END_PARTY` (minimal: set ENDED, publish; full end flow in plan 008)
-- [ ] Pub/sub fan-out with bounded per-socket send queue, overflow → 4408
-- [ ] 10s state rebroadcast with `SET NX PX` election
-- [ ] `/readyz`, `/metrics` (connections, messages by type)
+- [x] `SELECT_CONTENT` calling party service `/internal/content/validate`
+- [x] `END_PARTY` (minimal: set ENDED, publish; full end flow in plan 008)
+- [x] Pub/sub fan-out with bounded per-socket send queue, overflow → 4408
+- [x] 10s state rebroadcast with `SET NX PX` election
+- [x] `/readyz`, `/metrics` (connections, messages by type)
 
 ## Spec changes made before implementation
 Approved by the user (during PR #3 review and at the start of this plan) and
@@ -54,6 +55,21 @@ Party-service and protocol work these changes require:
 - [x] Mock identity persisted in `identity_mock` (Flyway migration)
 - [x] Validate response without `playbackUrl`; `PlaybackPort` + `GET /v1/content/{id}/playback`
 - [x] Protocol: drop `Content.playbackUrl` (schema, generated TS, Go, fixtures)
+
+Clarifications made during implementation, where the spec is silent
+(flagged in the PR for approval):
+- A member still `JOINING` (seat claimed, never connected) is left out of
+  `participants`; `HANDOFF_PENDING` counts as `CONNECTED`
+- The 5/s host-command limit is a per-socket token bucket: only the host can
+  send these, and the host has one socket
+- A validate rejection is `ERROR INVALID_COMMAND`; the §11 reason code is in
+  `message`, since it isn't a protocol error code
+- `serverTime` (PONG, SNAPSHOT) is the node clock plus a periodically sampled
+  offset to Redis `TIME`, so it matches anchors without a Redis call per PING
+- Connect with a missing party state closes `4403`; Redis unreachable during
+  connect closes `1013` (try again later)
+- `SELECT_CONTENT` sends the §3.5 step 5 `PRESENCE UPDATED` per member, ahead
+  of the rest of presence in plan 007
 
 ## Tests (integration, Testcontainers Redis)
 From spec §12: ticket single-use, non-host CMD, cross-node fan-out (run two
