@@ -45,6 +45,8 @@ export interface RoomState {
   chatLoading: boolean;
   /** Floating reactions currently animating; each key is unique. */
   bursts: { key: number; reaction: ReactionId }[];
+  /** "Asha joined" / "Kabir left": quiet, at the bottom, gone after a few seconds. */
+  presenceToasts: { key: number; text: string }[];
 }
 
 export const initialRoom: RoomState = {
@@ -68,6 +70,7 @@ export const initialRoom: RoomState = {
   chatHasMore: false,
   chatLoading: false,
   bursts: [],
+  presenceToasts: [],
 };
 
 export const useRoom = create<RoomState>(() => initialRoom);

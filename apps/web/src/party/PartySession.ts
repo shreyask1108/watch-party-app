@@ -3,7 +3,7 @@ import { ApiError } from '../api/http';
 import type { Joined, ReconnectRequest } from '../api/party';
 import { WsClient, type ConnectionStatus, type SocketLike } from '../realtime/WsClient';
 import type { RoomState } from '../store/room';
-import type { Clock, Scheduler } from '../sync/clock';
+import type { Clock, Scheduler, TimerHandle } from '../sync/clock';
 import { ClockSync } from '../sync/ClockSync';
 import type { PlayerPort } from '../sync/PlayerPort';
 import { SyncEngine } from '../sync/SyncEngine';
@@ -21,6 +21,9 @@ export const CHAT_PAGE = 50;
 /** Floating glyphs per reaction id per frame; a big burst still reads as a burst. */
 export const MAX_BURSTS_PER_REACTION = 6;
 export const BURST_LIFETIME_MS = 2_000;
+/** Liveness and watch time ride on this (002 §7.1); the server drops a socket after 15s of silence. */
+export const HEARTBEAT_INTERVAL_MS = 5_000;
+export const PRESENCE_TOAST_MS = 4_000;
 
 export interface PartySessionDeps {
   api: {
@@ -70,6 +73,8 @@ export class PartySession {
   private chatBuffer: ChatMessage[] = [];
   private readonly sendTimers = new Map<string, number>();
   private burstKey = 0;
+  private toastKey = 0;
+  private heartbeatTimer: TimerHandle | null = null;
 
   constructor(private readonly d: PartySessionDeps) {
     this.ticket = d.initialTicket;
@@ -95,6 +100,8 @@ export class PartySession {
     this.ws.stop();
     for (const t of this.sendTimers.values()) this.d.clock.clearTimeout(t);
     this.sendTimers.clear();
+    if (this.heartbeatTimer !== null) this.d.clock.clearTimeout(this.heartbeatTimer);
+    this.heartbeatTimer = null;
     this.unsubView?.();
     this.engine?.dispose();
     this.clockSync?.stop();
@@ -253,6 +260,36 @@ export class PartySession {
     }, BURST_LIFETIME_MS);
   }
 
+  private presenceToast(text: string): void {
+    const key = ++this.toastKey;
+    this.d.store.set({ presenceToasts: [...this.d.store.get().presenceToasts, { key, text }] });
+    this.d.clock.setTimeout(() => {
+      this.d.store.set({ presenceToasts: this.d.store.get().presenceToasts.filter((t) => t.key !== key) });
+    }, PRESENCE_TOAST_MS);
+  }
+
+  // ---- Heartbeats (002 §7.1) ----------------------------------------------
+
+  private scheduleHeartbeat(): void {
+    this.heartbeatTimer = this.d.clock.setTimeout(() => {
+      this.heartbeat();
+      this.scheduleHeartbeat();
+    }, HEARTBEAT_INTERVAL_MS);
+  }
+
+  /** Sent whether or not the socket is open; a closed one drops it. */
+  private heartbeat(): void {
+    const { state, view } = this.d.store.get();
+    if (!state || this.stopped) return;
+    const positionMs = Math.max(0, Math.round(this.d.player.currentTimeMs()));
+    this.send({
+      type: 'HEARTBEAT',
+      positionMs,
+      state: view?.buffering ? 'BUFFERING' : state.status === 'PLAYING' ? 'PLAYING' : 'PAUSED',
+      bufferAheadMs: Math.max(0, Math.round(this.d.player.bufferedAheadMs(positionMs))),
+    });
+  }
+
   // ---- Tickets -------------------------------------------------------------
 
   private async ticketFor(): Promise<Joined> {
@@ -338,9 +375,17 @@ export class PartySession {
         resolve?.(m);
         return;
       }
-      case 'PRESENCE':
-        this.d.store.set({ participants: applyPresence(this.d.store.get().participants, m.event, m.participant) });
+      case 'PRESENCE': {
+        const { participants, you } = this.d.store.get();
+        const known = participants.find((x) => x.userId === m.participant.userId);
+        this.d.store.set({ participants: applyPresence(participants, m.event, m.participant) });
+        // A returning RECONNECTING participant is already listed: not a join.
+        if (m.participant.userId !== you?.userId) {
+          if (m.event === 'JOINED' && !known) this.presenceToast(`${m.participant.displayName || 'Someone'} joined`);
+          if (m.event === 'LEFT' && known) this.presenceToast(`${known.displayName || 'Someone'} left`);
+        }
         return;
+      }
       case 'CHAT': {
         const msg: ChatMessage = {
           msgId: m.msgId, clientMsgId: m.clientMsgId, userId: m.userId,
@@ -408,6 +453,7 @@ export class PartySession {
     this.d.store.set({ view: engine.getView() });
     engine.start();
     void clockSync.start();
+    this.scheduleHeartbeat();
   }
 
   private ping(t1: number): Promise<{ t1: number; serverTime: number }> {

@@ -173,6 +173,12 @@ export function RoomView({ room, partyTitle, inviteUrl, media, tracks, player, a
         </aside>
       </div>
 
+      {/* Joins and leaves: quiet, bottom, no focus or sound (plan 007). */}
+      <ul className="presence-toasts" aria-live="polite" aria-label="Arrivals and departures">
+        {room.presenceToasts.map((t) => (
+          <li key={t.key} className="presence-toast">{t.text}</li>
+        ))}
+      </ul>
       <PhaseDialog room={room} actions={actions} />
     </div>
   );
@@ -330,6 +336,7 @@ function ParticipantList({ room, actions }: { room: RoomState; actions: RoomActi
               userId={p.userId}
               name={p.displayName}
               isHost={p.isHost}
+              presence={p.presence}
               subtitle={
                 (p.muted ? 'Muted · ' : '') +
                 (showReady ? (p.ready ? 'Ready' : 'Loading…') : status === 'LOBBY' ? presenceInLobby(p) : PRESENCE_LABEL[p.presence])
