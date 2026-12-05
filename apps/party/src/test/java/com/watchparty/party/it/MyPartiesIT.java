@@ -79,6 +79,73 @@ class MyPartiesIT extends IntegrationTest {
     assertThat(body.get("createdToday").asInt()).isEqualTo(2);
   }
 
+  /** §9a, §12 "feedback due": server-driven rating card for every role. */
+  @Test
+  void participantSeesFeedbackDueUntilRatedAndRecentCarriesFeedbackState() {
+    String asha = api.login(ASHA);
+    String kabir = api.login(KABIR);
+    Api.Party p = api.create(asha, 5, "bbb");
+    api.join(asha, p, "host");
+    api.join(kabir, p, "d");
+    Api.Party stillOpen = api.create(asha, 5, null);
+    api.join(kabir, stillOpen, "d");
+    api.post("/internal/parties/" + p.id() + "/finalize", null,
+        Map.of("reason", "HOST_ENDED", "peakParticipants", 2, "participants", List.of()));
+    Api.Party notMine = api.create(api.login(RAVI), 5, null);
+    api.post("/internal/parties/" + notMine.id() + "/finalize", null,
+        Map.of("reason", "HOST_ENDED", "peakParticipants", 0, "participants", List.of()));
+
+    JsonNode due = api.get("/v1/me/parties", kabir).body().get("feedbackDue");
+    assertThat(due).hasSize(1);
+    JsonNode card = due.get(0);
+    assertThat(card.get("partyId").asText()).isEqualTo(Long.toString(p.id()));
+    assertThat(card.get("title").asText()).isEqualTo("Friday night");
+    assertThat(card.get("content").get("id").asText()).isEqualTo("bbb");
+    assertThat(card.get("content").get("title").asText()).isEqualTo("Big Buck Bunny");
+    assertThat(card.get("content").get("posterUrl").asText()).isEqualTo(posterOf("bbb"));
+    java.time.Instant endedAt = java.time.Instant.parse(card.get("endedAt").asText());
+    assertThat(java.time.Instant.parse(card.get("feedbackClosesAt").asText()))
+        .isEqualTo(endedAt.plus(java.time.Duration.ofHours(1)));
+
+    // The host sees the same card, and recent carries the feedback state.
+    JsonNode host = api.get("/v1/me/parties", asha).body();
+    assertThat(host.get("feedbackDue")).hasSize(1);
+    assertThat(host.get("recent").get(0).get("feedbackOpen").asBoolean()).isTrue();
+    assertThat(host.get("recent").get(0).get("rated").asBoolean()).isFalse();
+
+    // Rating clears the card for that user only.
+    assertThat(api.post("/v1/parties/" + p.id() + "/feedback", kabir, Map.of("rating", 4)).status())
+        .isEqualTo(204);
+    assertThat(api.get("/v1/me/parties", kabir).body().get("feedbackDue")).isEmpty();
+    assertThat(api.get("/v1/me/parties", asha).body().get("feedbackDue")).hasSize(1);
+    assertThat(api.post("/v1/parties/" + p.id() + "/feedback", asha, Map.of("rating", 5)).status())
+        .isEqualTo(204);
+    host = api.get("/v1/me/parties", asha).body();
+    assertThat(host.get("feedbackDue")).isEmpty();
+    assertThat(host.get("recent").get(0).get("rated").asBoolean()).isTrue();
+    assertThat(host.get("recent").get(0).get("feedbackOpen").asBoolean()).isTrue();
+  }
+
+  @Test
+  void feedbackDueAndFeedbackOpenEndAnHourAfterTheEnd() {
+    String asha = api.login(ASHA);
+    String kabir = api.login(KABIR);
+    Api.Party p = api.create(asha, 5, null);
+    api.join(kabir, p, "d");
+    api.post("/internal/parties/" + p.id() + "/finalize", null,
+        Map.of("reason", "IDLE", "peakParticipants", 1, "participants", List.of()));
+    JsonNode card = api.get("/v1/me/parties", kabir).body().get("feedbackDue").get(0);
+    assertThat(card.get("content").isNull()).isTrue();
+
+    jdbc.update("UPDATE parties SET ended_at = now() - interval '59 minutes' WHERE id = ?", p.id());
+    assertThat(api.get("/v1/me/parties", kabir).body().get("feedbackDue")).hasSize(1);
+    jdbc.update("UPDATE parties SET ended_at = now() - interval '61 minutes' WHERE id = ?", p.id());
+    assertThat(api.get("/v1/me/parties", kabir).body().get("feedbackDue")).isEmpty();
+    JsonNode recent = api.get("/v1/me/parties", asha).body().get("recent");
+    assertThat(recent.get(0).get("feedbackOpen").asBoolean()).isFalse();
+    assertThat(recent.get(0).get("rated").asBoolean()).isFalse();
+  }
+
   @Test
   void participantsHaveNoList() {
     String asha = api.login(ASHA);
@@ -87,5 +154,6 @@ class MyPartiesIT extends IntegrationTest {
     JsonNode body = api.get("/v1/me/parties", kabir).body();
     assertThat(body.get("open")).isEmpty();
     assertThat(body.get("recent")).isEmpty();
+    assertThat(body.get("feedbackDue")).isEmpty();
   }
 }

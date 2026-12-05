@@ -14,6 +14,7 @@ class MigrationsTest {
     Resource[] migrations =
         new PathMatchingResourcePatternResolver().getResources("classpath:db/migration/*.sql");
     assertThat(Arrays.stream(migrations).map(Resource::getFilename))
-        .contains("V1__baseline.sql", "V2__party_schema.sql", "V3__identity_mock.sql");
+        .contains("V1__baseline.sql", "V2__party_schema.sql", "V3__identity_mock.sql",
+            "V4__identity_mock_subscriptions.sql");
   }
 }

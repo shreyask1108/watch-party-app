@@ -1,7 +1,9 @@
 package com.watchparty.party.it;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.entry;
 
+import com.watchparty.party.events.Event;
 import com.watchparty.party.support.Api;
 import com.watchparty.party.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
@@ -24,6 +26,23 @@ class InviteIT extends IntegrationTest {
     assertThat(r.body().get("participantCount").asInt()).isOne();
     assertThat(r.body().get("capacity").asInt()).isEqualTo(20);
     assertThat(r.body().get("status").asText()).isEqualTo("PLAYING");
+  }
+
+  /** §4, §12 "invite opened": the first funnel stage, anonymous. */
+  @Test
+  void previewEmitsInviteOpenedWithNoUser() {
+    Api.Party p = api.create(api.login(RAVI), 20, null);
+    events().clear();
+    api.get("/v1/invites/" + p.inviteToken(), null);
+    assertThat(events().ofType("invite_opened")).singleElement().satisfies(e -> {
+      assertThat(e.topic()).isEqualTo(Event.PARTICIPANT);
+      assertThat(e.userId()).isNull();
+      assertThat(e.partyId()).isEqualTo(p.id());
+      assertThat(e.props()).containsOnly(entry("inviteToken", p.inviteToken()));
+    });
+
+    api.get("/v1/invites/AAAAAAAAAAAAAAAAAAAAAA", null);
+    assertThat(events().ofType("invite_opened")).hasSize(1); // a 404 is not an open
   }
 
   @Test

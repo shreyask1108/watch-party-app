@@ -3,12 +3,15 @@ package com.watchparty.party.party;
 import com.watchparty.party.api.ApiException;
 import com.watchparty.party.api.ErrorCode;
 import com.watchparty.party.auth.AuthUser;
+import com.watchparty.party.events.Event;
+import com.watchparty.party.events.EventPublisher;
 import com.watchparty.party.ids.Tokens;
 import com.watchparty.party.live.InviteRateLimit;
 import com.watchparty.party.live.LiveParty;
 import com.watchparty.party.ports.CatalogPort;
 import com.watchparty.party.ports.Identity;
 import com.watchparty.party.ports.IdentityPort;
+import java.util.Map;
 import org.springframework.stereotype.Service;
 
 /** Invite preview (§4) and rotation (§9). */
@@ -21,6 +24,7 @@ public class InviteService {
   private final IdentityPort identity;
   private final CatalogPort catalog;
   private final PublicUrls urls;
+  private final EventPublisher events;
 
   public InviteService(
       Invites invites,
@@ -29,7 +33,8 @@ public class InviteService {
       PartyRepository parties,
       IdentityPort identity,
       CatalogPort catalog,
-      PublicUrls urls) {
+      PublicUrls urls,
+      EventPublisher events) {
     this.invites = invites;
     this.rateLimit = rateLimit;
     this.live = live;
@@ -37,6 +42,7 @@ public class InviteService {
     this.identity = identity;
     this.catalog = catalog;
     this.urls = urls;
+    this.events = events;
   }
 
   public record PreviewContent(String title, String posterUrl) {}
@@ -68,14 +74,19 @@ public class InviteService {
                 .map(t -> new PreviewContent(t.title(), t.posterUrl()))
                 .orElse(null);
     String host = identity.find(row.hostUserId()).map(Identity::displayName).orElse(null);
-    return new Preview(
-        Long.toString(row.id()),
-        row.title(),
-        host,
-        content,
-        view.isEnded() ? 0 : live.memberCount(row.id()),
-        row.capacity(),
-        view.status());
+    Preview preview =
+        new Preview(
+            Long.toString(row.id()),
+            row.title(),
+            host,
+            content,
+            view.isEnded() ? 0 : live.memberCount(row.id()),
+            row.capacity(),
+            view.status());
+    // First stage of the participant funnel; the viewer is anonymous (004-analytics.md §3).
+    events.publish(
+        new Event(Event.PARTICIPANT, "invite_opened", row.id(), null, Map.of("inviteToken", token)));
+    return preview;
   }
 
   public record Rotated(String inviteUrl) {}

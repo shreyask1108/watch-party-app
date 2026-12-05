@@ -1,8 +1,9 @@
 package com.watchparty.party.adapters.mock;
 
 import com.watchparty.party.auth.JwtCodec;
+import com.watchparty.party.holdout.SaltedHashHoldout;
 import com.watchparty.party.ports.CatalogPort;
-import com.watchparty.party.ports.EntitlementPort;
+import com.watchparty.party.ports.HoldoutPort;
 import com.watchparty.party.ports.IdentityPort;
 import com.watchparty.party.ports.PlaybackPort;
 import com.watchparty.party.ports.Title;
@@ -64,14 +65,18 @@ class MockAdaptersConfig {
         new PlaybackPort.Playback(title.playbackUrl(), clock.instant().plus(PLAYBACK_TTL));
   }
 
-  /** Seeded subscription flags; registered accounts are non-subscribers. */
+  /** Seeded subscription flags, plus subscriptions started through §9e. */
   @Bean
-  EntitlementPort entitlementPort(SeedData seed) {
-    Map<String, Boolean> subscribed =
-        seed.users().stream()
-            .collect(
-                Collectors.toUnmodifiableMap(
-                    SeedData.SeedUser::userId, SeedData.SeedUser::isSubscriber));
-    return userId -> subscribed.getOrDefault(userId, false);
+  MockEntitlementAdapter entitlementPort(SeedData seed, JdbcClient db) {
+    return new MockEntitlementAdapter(seed, db);
+  }
+
+  /** Seeded {@code inHoldout} flags; the production salted hash for everyone else. */
+  @Bean
+  HoldoutPort holdoutPort(
+      SeedData seed,
+      @Value("${party.holdout.salt}") String salt,
+      @Value("${party.holdout.pct}") int pct) {
+    return new MockHoldoutAdapter(seed, new SaltedHashHoldout(salt, pct));
   }
 }

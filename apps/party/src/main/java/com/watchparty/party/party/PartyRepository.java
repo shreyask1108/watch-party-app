@@ -104,12 +104,40 @@ public class PartyRepository {
         .update();
   }
 
-  public void markEnded(long id, String reason, int peakParticipants) {
-    db.sql(
-            "UPDATE parties SET status = 'ENDED', ended_at = COALESCE(ended_at, now()),"
-                + " end_reason = ?, peak_participants = ? WHERE id = ?")
+  /**
+   * Ends the party if it isn't already. Returns the party's duration ({@code ended_at −
+   * created_at}, both from Postgres) only if this call moved {@code ended_at} from null, so
+   * finalize events go out once (§6a); empty if it was already ended.
+   */
+  public Optional<Long> markEnded(long id, String reason, int peakParticipants) {
+    return db.sql(
+            "UPDATE parties SET status = 'ENDED', ended_at = now(),"
+                + " end_reason = ?, peak_participants = ? WHERE id = ? AND ended_at IS NULL"
+                + " RETURNING floor(extract(epoch FROM ended_at - created_at) * 1000)::bigint")
         .params(reason, peakParticipants, id)
-        .update();
+        .query(Long.class)
+        .optional();
+  }
+
+  /**
+   * Parties {@code userId} has a participants row in, in any role, that ended at or after {@code
+   * since} and that they haven't rated; newest first (§9a {@code feedbackDue}).
+   */
+  public List<PartyRow> endedUnratedForParticipant(String userId, Instant since) {
+    return db.sql(
+            "SELECT " + prefixed("x") + " FROM parties x"
+                + " JOIN participants p ON p.party_id = x.id AND p.user_id = ?"
+                + " WHERE x.ended_at >= ?"
+                + " AND NOT EXISTS (SELECT 1 FROM feedback f"
+                + " WHERE f.party_id = x.id AND f.user_id = p.user_id)"
+                + " ORDER BY x.ended_at DESC, x.id DESC")
+        .params(userId, Timestamp.from(since))
+        .query(PartyRepository::row)
+        .list();
+  }
+
+  private static String prefixed(String alias) {
+    return alias + "." + COLUMNS.replace(", ", ", " + alias + ".");
   }
 
   private static PartyRow row(ResultSet rs, int n) throws SQLException {

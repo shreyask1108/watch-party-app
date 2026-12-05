@@ -150,16 +150,26 @@ class JoinIT extends IntegrationTest {
     Api.Party p = api.create(api.login(ASHA), 5, null);
     String kabir = api.login(KABIR);
     api.join(kabir, p, "phone");
+    events().clear();
     Api.Res other = reconnect(kabir, p.id(), "laptop", false);
     assertThat(other.code()).isEqualTo("DEVICE_CONFLICT");
     assertThat(other.body().get("deviceLabel").isNull()).isTrue();
+    assertThat(events().ofType("handoff")).isEmpty();
     assertThat(reconnect(kabir, p.id(), "laptop", true).status()).isEqualTo(200);
+    // §5.3 step 5: a forced hand-off that took the seat emits handoff, and nothing else.
+    assertThat(events().all()).singleElement().satisfies(e -> {
+      assertThat(e.type()).isEqualTo("handoff");
+      assertThat(e.userId()).isEqualTo("u_kabir");
+      assertThat(e.partyId()).isEqualTo(p.id());
+      assertThat(e.props()).isEmpty();
+    });
     assertThat(redis.opsForHash().get("party:{" + p.id() + "}:members", "u_kabir").toString())
         .startsWith("laptop|HANDOFF_PENDING|");
-    // During the seat hold any device gets back in.
+    // During the seat hold any device gets back in; that is no hand-off.
     redis.opsForHash().put("party:{" + p.id() + "}:members", "u_kabir", "laptop|RECONNECTING|");
-    assertThat(reconnect(kabir, p.id(), "tablet", false).status()).isEqualTo(200);
+    assertThat(reconnect(kabir, p.id(), "tablet", true).status()).isEqualTo(200);
     assertThat(members(p.id())).isOne();
+    assertThat(events().ofType("handoff")).hasSize(1);
   }
 
   @Test
@@ -244,7 +254,9 @@ class JoinIT extends IntegrationTest {
     api.join(api.registerNew(), p, "x");
     assertThat(members(p.id())).isEqualTo(2);
 
+    events().clear();
     Api.Res conflict = api.join(kabir, p.id(), p.inviteToken(), "laptop", "Chrome on Mac", false);
+    assertThat(events().ofType("handoff")).isEmpty();
     assertThat(conflict.status()).isEqualTo(409);
     assertThat(conflict.code()).isEqualTo("DEVICE_CONFLICT");
     assertThat(conflict.body().get("deviceLabel").asText()).isEqualTo("Pixel 8");
@@ -263,6 +275,15 @@ class JoinIT extends IntegrationTest {
       long before = System.currentTimeMillis();
       Api.Res ok = api.join(kabir, p.id(), p.inviteToken(), "laptop", "Chrome on Mac", true);
       assertThat(ok.status()).isEqualTo(200);
+      // §5 step 8: the claim took the seat from the phone.
+      assertThat(events().ofType("handoff")).singleElement().satisfies(e -> {
+        assertThat(e.userId()).isEqualTo("u_kabir");
+        assertThat(e.props()).isEmpty();
+      });
+      // Same device again: a rejoin, not a hand-off.
+      assertThat(api.join(kabir, p.id(), p.inviteToken(), "laptop", "Chrome on Mac", true).status())
+          .isEqualTo(200);
+      assertThat(events().ofType("handoff")).hasSize(1);
       assertThat(members(p.id())).isEqualTo(2);
       assertThat(redis.opsForHash().get("party:{" + p.id() + "}:members", "u_kabir"))
           .isEqualTo("laptop|HANDOFF_PENDING|Chrome on Mac");

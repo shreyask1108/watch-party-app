@@ -18,6 +18,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
 
 /**
  * Black-box integration tests over real HTTP against real Postgres and Redis (Testcontainers).
@@ -25,6 +26,10 @@ import org.springframework.test.context.DynamicPropertySource;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(IntegrationTest.Events.class)
+// Registered users get the salted hash; 0% keeps their joins deterministic, while seeded users
+// flagged inHoldout (Meera, Dev) are still held out (003 §10). The end date is independent of the
+// real date; subclasses may override either (TestPropertySource merges, the subclass wins).
+@TestPropertySource(properties = {"party.holdout.pct=0", "party.holdout.ends-at=2999-01-01"})
 public abstract class IntegrationTest {
   private static final ObjectMapper JSON = new ObjectMapper();
   public static final String ASHA = "asha@example.test"; // subscriber
@@ -32,6 +37,7 @@ public abstract class IntegrationTest {
   public static final String KABIR = "kabir@example.test"; // non-subscriber
   public static final String TEEN = "teen@example.test"; // age 15
   public static final String ADMIN = "admin@example.test"; // ADMIN
+  public static final String MEERA = "meera@example.test"; // non-subscriber, seeded inHoldout
 
   @TestConfiguration
   static class Events {
@@ -60,7 +66,7 @@ public abstract class IntegrationTest {
 
   @BeforeEach
   void reset() {
-    jdbc.execute("TRUNCATE feedback, participants, parties");
+    jdbc.execute("TRUNCATE feedback, participants, parties, identity_mock.subscriptions");
     redis.execute(
         (org.springframework.data.redis.core.RedisCallback<Void>)
             c -> {

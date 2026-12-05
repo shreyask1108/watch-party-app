@@ -9,11 +9,15 @@ import com.watchparty.party.ports.EntitlementPort;
 import com.watchparty.party.ports.Identity;
 import com.watchparty.party.ports.IdentityPort;
 import com.watchparty.party.ports.Title;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** Content validation (§6) and finalize (§6a), called by the realtime service. */
 @Service
@@ -87,17 +91,52 @@ public class InternalPartyService {
 
   public record Watched(String userId, long watchedMs) {}
 
-  /** Idempotent: a second call for an ended party changes nothing. */
+  /**
+   * Idempotent: a second call for an ended party changes nothing. {@code party_ended} and one
+   * {@code watch_time} per participants row go out only when this call ends the party, and only
+   * after the transaction commits, so retries never double-count (004-analytics.md §3).
+   */
   @Transactional
   public void finalizeParty(long partyId, String reason, int peak, List<Watched> watched) {
     PartyRow row = parties.findForUpdate(partyId).orElseThrow(PartyErrors::notFound);
     if (row.endedAt() != null) {
       return;
     }
-    parties.markEnded(partyId, reason, peak);
+    Optional<Long> durationMs = parties.markEnded(partyId, reason, peak);
+    if (durationMs.isEmpty()) {
+      return; // ended by someone else after all: their call emits
+    }
     for (Watched w : watched) {
       participants.setWatched(partyId, w.userId(), w.watchedMs());
     }
     participants.markAllLeft(partyId);
+
+    List<Event> ended = new ArrayList<>();
+    Map<String, Object> props = new HashMap<>();
+    props.put("reason", reason);
+    props.put("durationMs", durationMs.get());
+    props.put("peakParticipants", peak);
+    ended.add(new Event(Event.LIFECYCLE, "party_ended", partyId, null, props));
+    Long contentDurationMs =
+        row.contentId() == null
+            ? null
+            : catalog.get(row.contentId()).map(Title::durationMs).orElse(null);
+    for (ParticipantRepository.WatchTime w : participants.watchTimes(partyId)) {
+      Map<String, Object> wt = new HashMap<>();
+      wt.put("watchedMs", w.watchedMs());
+      wt.put("contentDurationMs", contentDurationMs);
+      ended.add(new Event(Event.PARTICIPANT, "watch_time", partyId, w.userId(), wt));
+    }
+    afterCommit(() -> ended.forEach(events::publish));
+  }
+
+  private static void afterCommit(Runnable action) {
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCommit() {
+            action.run();
+          }
+        });
   }
 }
