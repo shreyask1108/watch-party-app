@@ -26,14 +26,14 @@ every connect publishes `PRESENCE JOINED` (002 §2 step 9), so a host sees,
 and can moderate, someone who joined after them without a new snapshot.
 
 ## Clarifications made during implementation
-Where the spec is silent or doesn't fit, flagged in the PR for approval.
-Specs are not edited until approved.
+Where the spec is silent or doesn't fit. All approved in PR #7 review; the
+`watched_ms` storage is now in 000 §6, 002 §7.1 and 004 §4.
 
 - **`watched_ms` storage.** 004 §4 says "in the members hash", but members
   values are `device|status|label` (parsed by the party service) and `HLEN`
   is the seat count. Watch time is kept in a new party key,
   `party:{pid}:watched` (hash, `user_id → ms`, 6h, shortened with the rest
-  at end), and read for finalize. Needs 000 §6 and 004 §4 updated
+  at end), and read for finalize
 - **Watch-time baseline.** The first heartbeat on a socket credits time
   since connect, under the same 10s cap
 - **Second tab, same device.** `connect.lua` returns the member's previous
@@ -66,23 +66,21 @@ Specs are not edited until approved.
   `Node.Close` waits up to 10s for socket handlers so disconnect writes
   aren't cut off half done
 
-## Gaps found (not fixed here)
-- WebSocket `LEAVE` and seat-hold expiry release the seat and publish
-  `PRESENCE LEFT`, but nothing sets `participants.left_at` or emits
-  `participant_left` until finalize: 003 §9b step 4 is party-service-only and
-  there's no internal "left" endpoint. The web client leaves over REST, so
-  only expiry is affected in practice
-- A member whose socket ended in a drain (or on a node killed outright) and
-  who never comes back stays `CONNECTED` with no socket until the party
-  ends: the spec skips the seat hold for drain, and liveness is per socket
-- Not in this plan's list, so not built: party-wide spread (005 §8.5, §8b),
-  drift metrics and `drift_sample`/`buffering` events from heartbeats
-  (002 §11, 004 §3)
+## Added in review (PR #7)
+- [x] Cross-node liveness: every connect and heartbeat records its time in
+      `party:{pid}:heartbeats` and the global `heartbeats` sorted set. A
+      `liveness` sweeper on any node holds the seat of a member still
+      `CONNECTED`/`BUFFERING` with no beat for 15s, exactly as a drop would
+      (host: `RECONNECTING`, no seat timer). This catches members of a node
+      killed outright. A drain records its members' beats at the end of the
+      drain window, so one who follows the hint is never held and one who
+      never returns is. Specs: 000 §6, 002 §2, §7.1, §8, §11
 
-## Tests
-Spec §12: seat hold (59s/61s with fake time), hand-off, node restart.
-Plus: drain does not start seat holds; buffering presence appears and clears.
-
-## Done when
-Throttle one browser in DevTools → others see a buffering dot → it rejoins at
-the party position. Close and reopen within 60s → same seat.
+## Decided in review, not changed here
+- WebSocket `LEAVE` and seat-hold expiry leave `participants.left_at` and
+  `participant_left` to finalize, whose catch-all makes them eventually
+  correct
+- Party-wide spread, drift metrics and `drift_sample`/`buffering` events
+  from heartbeats belong to plan 009
+- 005 §8.5 attributes host absence to 007; it is plan 008's, and the spec is
+  being corrected separately

@@ -50,7 +50,8 @@ consumer in `apps/analytics/`
 
 Accumulated server-side from heartbeats, not reported by the client at exit:
 
-- Realtime service keeps `watched_ms` per member in the members hash
+- Realtime service keeps `watched_ms` per member in `party:{pid}:watched`
+  (`000-architecture.md` §6)
 - Each heartbeat received while party status is `PLAYING` adds
   `min(sinceLastHeartbeat, 10000)` — the cap prevents a long gap being
   credited as watching

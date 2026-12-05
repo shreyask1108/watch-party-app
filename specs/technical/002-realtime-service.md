@@ -142,9 +142,10 @@ stack trace. Clients switch on `code`; `message` is only for display.
    - present with different `device_id` → close `4409` (hand-off not confirmed)
 5. In one Lua script on party keys: set member status `CONNECTED`; write the
    profile's `displayName` (creating `{muted: false, ready: false}` if absent);
-   delete `expected_reconnect:{user_id}` from state (hand-off complete). Then,
-   outside the script, remove from `seat:reconnect` if present
-   (`000-architecture.md` §6, "Lua and timer sets")
+   delete `expected_reconnect:{user_id}` from state (hand-off complete);
+   record the connect as a heartbeat in `party:{pid}:heartbeats` (§7.1).
+   Then, outside the script, remove from `seat:reconnect` if present and
+   `ZADD heartbeats` (`000-architecture.md` §6, "Lua and timer sets")
 6. If `user_id == host_user_id` and `host_absent_since` set → run host-return (§7.3)
 7. Subscribe node to channel `party:{pid}` if this is the node's first local
    member of that party
@@ -320,7 +321,26 @@ reconnect refuse that user for the party's lifetime.
 ### 7.1 Liveness
 - Client heartbeat every 5s
 - **3 missed heartbeats (15s)** or socket close → disconnected
-- Heartbeats update `watched_ms` accumulation (see `004-analytics.md`)
+- Heartbeats update `watched_ms` accumulation in `party:{pid}:watched`
+  (see `004-analytics.md` §4)
+
+**Across nodes.** The two rules above run on the node holding the socket, so
+they never fire if that node dies outright: its members would stay
+`CONNECTED` with no socket anywhere. Every heartbeat (and every connect)
+therefore also records its server time in Redis:
+
+```
+HSET party:{pid}:heartbeats user_id now          -- in the heartbeat / connect script
+ZADD heartbeats now "{pid}:{user_id}"            -- after, outside Lua
+```
+
+The `liveness` sweeper (§8), on any node, treats a member as disconnected
+when they are still `CONNECTED` or `BUFFERING` and their last beat is more
+than 15s old. It then applies §7.2 as if the socket had dropped: the seat
+hold for a participant, `RECONNECTING` with no seat timer for the host
+(host absence is §7.3). The party hash is written before the global set, so
+a sweeper that read an old score still sees the new beat in its re-check;
+the sweeper removes a `heartbeats` entry only if its score is unchanged.
 
 ### 7.2 Participant disconnect
 ```
@@ -373,6 +393,7 @@ One goroutine per sweeper, every 5s, on all nodes, each run guarded by
 | `seats` | `seat:reconnect` | Lua: re-check status still `RECONNECTING`, then release seat |
 | `content` | `content:ends` | Lua: re-check status `PLAYING` and derived position ≥ duration, then `CONTENT_ENDED` |
 | `idle` | `idle:deadlines` | End `IDLE` if no activity for 15 min in `CONTENT_ENDED`, or 10 min with zero members |
+| `liveness` | `heartbeats` (score ≤ now − 15000) | Lua: **re-check status still `CONNECTED`/`BUFFERING` and `party:{pid}:heartbeats` still stale**, then `RECONNECTING`; `ZADD seat:reconnect` before it unless host (§7.1). Removes the entry only if its score is unchanged |
 
 Re-checks inside the Lua script resolve the host-returns-at-4:59 race: both
 operations serialize on the same slot. The sweeper's Lua touches only party
@@ -414,7 +435,10 @@ the seat hold or host grace.
 4. Release sweeper locks; exit
 
 Disconnects caused by drain must **not** start host grace or seat hold:
-the node marks them `drain` before closing.
+the node marks them `drain` before closing. At step 2 the node also records
+each drained member's heartbeat at `now + 35000` (both `heartbeats` keys,
+§7.1), so the liveness sweeper leaves them alone through the drain window
+but still catches a member who never reconnects anywhere.
 
 ### Redis unavailable
 Commands and chat → `ERROR UNAVAILABLE`. Existing sockets stay open.
