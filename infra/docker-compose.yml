@@ -79,14 +79,31 @@ services:
       redis: { condition: service_healthy }
       redpanda: { condition: service_healthy }
 
+  # One-shot: the analytics role and the schema it owns (004 §7). Idempotent.
+  analytics-db-init:
+    image: postgres:16-alpine
+    environment:
+      PGHOST: postgres
+      PGUSER: watchparty
+      PGPASSWORD: watchparty
+      PGDATABASE: watchparty
+    command: ["psql", "-v", "ON_ERROR_STOP=1", "-v", "analytics_password=analytics", "-f", "/init/analytics-init.sql"]
+    volumes: ["./postgres/analytics-init.sql:/init/analytics-init.sql:ro"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
   analytics:
     build: ../apps/analytics
     environment:
       PORT: "8082"
+      # Its own database user, not the party service's (004 §7).
+      DATABASE_URL: postgres://analytics:analytics@postgres:5432/watchparty?sslmode=disable
+      KAFKA_BROKERS: redpanda:9092
     ports: ["8082:8082"]
     depends_on:
       redpanda: { condition: service_healthy }
       postgres: { condition: service_healthy }
+      analytics-db-init: { condition: service_completed_successfully }
 
   web:
     build:
@@ -96,6 +113,8 @@ services:
     depends_on:
       party: { condition: service_healthy }
       realtime: { condition: service_healthy }
+      # nginx proxies /v1/admin/ there (004 §8.4).
+      analytics: { condition: service_healthy }
 
 volumes:
   postgres-data:
