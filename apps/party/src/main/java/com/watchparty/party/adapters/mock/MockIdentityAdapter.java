@@ -7,58 +7,99 @@ import com.watchparty.party.auth.Role;
 import com.watchparty.party.ports.Identity;
 import com.watchparty.party.ports.IdentityPort;
 import java.security.SecureRandom;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.jdbc.core.simple.JdbcClient;
 
 /**
- * Email-only identity stub. Seeded accounts come from {@code users.json}; registrations are held in
- * memory and are always {@code USER}, region {@code IN}, age 18 (003-party-service.md §1).
+ * Email-only identity stub, persisted in the {@code identity_mock} schema (003-party-service.md §1,
+ * §8a). Seeded accounts from {@code users.json} are upserted at startup; registrations are always
+ * {@code USER}, region {@code IN}, age 18.
  */
 class MockIdentityAdapter implements IdentityPort {
   static final String DEFAULT_REGION = "IN";
   static final int DEFAULT_AGE = 18;
+  private static final String COLUMNS = "user_id, display_name, role, region, age";
 
+  private final JdbcClient db;
   private final JwtCodec jwt;
   private final SecureRandom random = new SecureRandom();
-  private final Map<String, Identity> byId = new ConcurrentHashMap<>();
-  private final Map<String, String> idByEmail = new ConcurrentHashMap<>();
 
-  MockIdentityAdapter(SeedData seed, JwtCodec jwt) {
+  MockIdentityAdapter(SeedData seed, JwtCodec jwt, JdbcClient db) {
     this.jwt = jwt;
+    this.db = db;
     for (SeedData.SeedUser u : seed.users()) {
-      byId.put(u.userId(), new Identity(u.userId(), u.displayName(), u.role(), u.region(), u.age()));
-      idByEmail.put(normalize(u.email()), u.userId());
+      db.sql(
+              "INSERT INTO identity_mock.users (user_id, email, display_name, role, region, age)"
+                  + " VALUES (?, ?, ?, ?, ?, ?)"
+                  + " ON CONFLICT (user_id) DO UPDATE SET email = EXCLUDED.email,"
+                  + " display_name = EXCLUDED.display_name, role = EXCLUDED.role,"
+                  + " region = EXCLUDED.region, age = EXCLUDED.age")
+          .params(
+              u.userId(), normalize(u.email()), u.displayName(), u.role().name(), u.region(), u.age())
+          .update();
     }
   }
 
   @Override
   public Session register(String email) {
     String key = normalize(email);
-    String userId = "u_" + Long.toString(random.nextLong() & Long.MAX_VALUE, 36);
-    if (idByEmail.putIfAbsent(key, userId) != null) {
+    Identity identity =
+        new Identity(
+            "u_" + Long.toString(random.nextLong() & Long.MAX_VALUE, 36),
+            displayNameFor(key),
+            Role.USER,
+            DEFAULT_REGION,
+            DEFAULT_AGE);
+    int inserted =
+        db.sql(
+                "INSERT INTO identity_mock.users (user_id, email, display_name, role, region, age)"
+                    + " VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (email) DO NOTHING")
+            .params(
+                identity.userId(),
+                key,
+                identity.displayName(),
+                identity.role().name(),
+                identity.region(),
+                identity.age())
+            .update();
+    if (inserted == 0) {
       throw new ApiException(ErrorCode.ACCOUNT_EXISTS, "An account with this email already exists.");
     }
-    Identity identity =
-        new Identity(userId, displayNameFor(key), Role.USER, DEFAULT_REGION, DEFAULT_AGE);
-    byId.put(userId, identity);
     return session(identity);
   }
 
   @Override
   public Session login(String email) {
-    String userId = idByEmail.get(normalize(email));
-    Identity identity = userId == null ? null : byId.get(userId);
-    if (identity == null) {
-      throw new ApiException(ErrorCode.ACCOUNT_NOT_FOUND, "No account found for this email.");
-    }
+    Identity identity =
+        db.sql("SELECT " + COLUMNS + " FROM identity_mock.users WHERE email = ?")
+            .param(normalize(email))
+            .query(MockIdentityAdapter::row)
+            .optional()
+            .orElseThrow(
+                () ->
+                    new ApiException(
+                        ErrorCode.ACCOUNT_NOT_FOUND, "No account found for this email."));
     return session(identity);
   }
 
   @Override
   public Optional<Identity> find(String userId) {
-    return Optional.ofNullable(byId.get(userId));
+    return db.sql("SELECT " + COLUMNS + " FROM identity_mock.users WHERE user_id = ?")
+        .param(userId)
+        .query(MockIdentityAdapter::row)
+        .optional();
+  }
+
+  private static Identity row(ResultSet rs, int n) throws SQLException {
+    return new Identity(
+        rs.getString("user_id"),
+        rs.getString("display_name"),
+        Role.valueOf(rs.getString("role")),
+        rs.getString("region"),
+        rs.getInt("age"));
   }
 
   private Session session(Identity identity) {

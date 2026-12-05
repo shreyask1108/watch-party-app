@@ -21,6 +21,10 @@ public final class RedisKeys {
     return channel(pid) + ":members";
   }
 
+  public static String profiles(long pid) {
+    return channel(pid) + ":profiles";
+  }
+
   public static String rehydrate(long pid) {
     return "rehydrate:{" + pid + "}";
   }

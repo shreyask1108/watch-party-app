@@ -29,8 +29,10 @@ class JoinIT extends IntegrationTest {
     assertThat(r.status()).isEqualTo(200);
     assertThat(r.body().get("wsUrl").asText()).isEqualTo("ws://localhost:8081/ws");
     String ticket = r.body().get("ticket").asText();
-    assertThat(redis.opsForValue().get("wsticket:" + ticket))
-        .isEqualTo(p.id() + ":u_kabir:kabir-laptop");
+    // displayName rides in the ticket so realtime never calls identity (002 §2).
+    assertThat(json(redis.opsForValue().get("wsticket:" + ticket))).isEqualTo(json(
+        "{\"pid\":\"" + p.id() + "\",\"userId\":\"u_kabir\",\"deviceId\":\"kabir-laptop\","
+            + "\"displayName\":\"Kabir\"}"));
     assertThat(redis.getExpire("wsticket:" + ticket)).isBetween(1L, 60L);
     assertThat(redis.opsForHash().get("party:{" + p.id() + "}:members", "u_kabir"))
         .isEqualTo("kabir-laptop|JOINING|");
@@ -90,6 +92,22 @@ class JoinIT extends IntegrationTest {
     assertThat(members(p.id())).isEqualTo(2);
     assertThat(jdbc.queryForObject(
         "SELECT count(*) FROM participants WHERE party_id = ?", Integer.class, p.id())).isEqualTo(2);
+  }
+
+  /** Peak is raised where seats are added; leave and rejoin don't move it (003 §5.2). */
+  @Test
+  void peakParticipantsCountsSeatsNotConnections() {
+    Api.Party p = api.create(api.login(ASHA), 5, null);
+    String kabir = api.login(KABIR);
+    api.join(kabir, p, "d");
+    api.join(api.registerNew(), p, "d");
+    api.join(api.registerNew(), p, "d");
+    api.delete("/v1/parties/" + p.id() + "/participants/me", kabir);
+    api.join(kabir, p, "d");
+    api.join(kabir, p, "d");
+    assertThat(members(p.id())).isEqualTo(3);
+    assertThat(redis.opsForHash().get("party:{" + p.id() + "}:state", "peak_participants"))
+        .isEqualTo("3");
   }
 
   @Test

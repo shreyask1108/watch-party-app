@@ -37,4 +37,8 @@ local capacity = tonumber(redis.call('HGET', state, 'capacity'))
 if redis.call('HLEN', members) >= capacity then return {'PARTY_FULL'} end
 redis.call('HSET', members, uid, device .. '|JOINING|' .. label)
 redis.call('EXPIRE', members, ARGV[6])
+-- Peak is raised where seats are added, never on connect (003 §5.2).
+local count = redis.call('HLEN', members)
+local peak = tonumber(redis.call('HGET', state, 'peak_participants')) or 0
+if count > peak then redis.call('HSET', state, 'peak_participants', count) end
 return {'OK', 'NEW'}

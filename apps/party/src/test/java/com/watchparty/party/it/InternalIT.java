@@ -23,7 +23,8 @@ class InternalIT extends IntegrationTest {
     assertThat(r.body().get("ok").asBoolean()).isTrue();
     assertThat(r.body().get("content").get("id").asText()).isEqualTo("sintel");
     assertThat(r.body().get("content").get("durationMs").asLong()).isEqualTo(887983);
-    assertThat(r.body().get("content").get("playbackUrl").asText()).startsWith("https://");
+    assertThat(r.body().get("content").get("posterUrl").asText()).startsWith("https://");
+    assertThat(r.body().get("content").has("playbackUrl")).isFalse();
     assertThat(r.body().has("reason")).isFalse();
     Map<String, Object> row = jdbc.queryForMap("SELECT content_id, status FROM parties WHERE id = ?", p.id());
     assertThat(row).containsEntry("content_id", "sintel").containsEntry("status", "READY");
@@ -76,6 +77,20 @@ class InternalIT extends IntegrationTest {
         "participants", List.of(Map.of("userId", "u_kabir", "watchedMs", 1)))).status()).isEqualTo(204);
     Map<String, Object> again = jdbc.queryForMap("SELECT * FROM parties WHERE id = ?", p.id());
     assertThat(again).containsEntry("end_reason", "HOST_ENDED").containsEntry("ended_at", endedAt);
+  }
+
+  /** Realtime's minimal END_PARTY sends no participants; open rows still close (§6a). */
+  @Test
+  void finalizeWithNoParticipantsStillClosesEveryOpenRow() {
+    Api.Party p = api.create(api.login(ASHA), 5, "bbb");
+    api.join(api.login(KABIR), p, "d");
+    api.join(api.registerNew(), p, "d");
+    assertThat(api.post("/internal/parties/" + p.id() + "/finalize", null,
+        Map.of("reason", "HOST_ENDED", "peakParticipants", 2, "participants", List.of())).status())
+        .isEqualTo(204);
+    assertThat(jdbc.queryForObject(
+        "SELECT count(*) FROM participants WHERE party_id = ? AND left_at IS NULL",
+        Integer.class, p.id())).isZero();
   }
 
   @Test

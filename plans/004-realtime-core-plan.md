@@ -47,13 +47,13 @@ committed to the specs before the code that depends on them:
   still closes every open participant row (002 §9; 003 §6a)
 
 Party-service and protocol work these changes require:
-- [ ] `release_seat.lua`: party keys only, resets profile `ready`; `ZREM` after
-- [ ] `claim_seat.lua`: raise `peak_participants`
-- [ ] Seed/rehydrate write `content` metadata and `peak_participants = 0`
-- [ ] Ticket JSON with `displayName`
-- [ ] Mock identity persisted in `identity_mock` (Flyway migration)
-- [ ] Validate response without `playbackUrl`; `PlaybackPort` + `GET /v1/content/{id}/playback`
-- [ ] Protocol: drop `Content.playbackUrl` (schema, generated TS, Go, fixtures)
+- [x] `release_seat.lua`: party keys only, resets profile `ready`; `ZREM` after
+- [x] `claim_seat.lua`: raise `peak_participants`
+- [x] Seed/rehydrate write `content` metadata and `peak_participants = 0`
+- [x] Ticket JSON with `displayName`
+- [x] Mock identity persisted in `identity_mock` (Flyway migration)
+- [x] Validate response without `playbackUrl`; `PlaybackPort` + `GET /v1/content/{id}/playback`
+- [x] Protocol: drop `Content.playbackUrl` (schema, generated TS, Go, fixtures)
 
 ## Tests (integration, Testcontainers Redis)
 From spec §12: ticket single-use, non-host CMD, cross-node fan-out (run two

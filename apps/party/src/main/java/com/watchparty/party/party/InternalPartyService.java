@@ -34,9 +34,8 @@ public class InternalPartyService {
     this.catalog = catalog;
   }
 
-  /** Shape of {@code Content} in 002-realtime-service.md §1.3. */
-  public record Content(
-      String id, String title, long durationMs, String posterUrl, String playbackUrl) {}
+  /** Shape of {@code Content} in 002-realtime-service.md §1.3: metadata, no playback URL. */
+  public record Content(String id, String title, long durationMs, String posterUrl) {}
 
   /** {@code { ok, content }} or {@code { ok: false, reason }}. */
   @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -60,7 +59,7 @@ public class InternalPartyService {
     parties.updateContent(row.id(), contentId);
     Title t = title.get();
     return new Validation(
-        true, new Content(t.id(), t.title(), t.durationMs(), t.posterUrl(), t.playbackUrl()), null);
+        true, new Content(t.id(), t.title(), t.durationMs(), t.posterUrl()), null);
   }
 
   private static Validation rejected(ErrorCode code) {

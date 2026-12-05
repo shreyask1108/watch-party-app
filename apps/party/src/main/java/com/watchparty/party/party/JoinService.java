@@ -130,7 +130,7 @@ public class JoinService {
       throw e;
     }
     // 7.
-    String ticket = live.issueTicket(partyId, caller.userId(), req.deviceId());
+    String ticket = live.issueTicket(partyId, caller.userId(), req.deviceId(), user.displayName());
     // 8.
     Map<String, Object> props = new HashMap<>();
     props.put("inviteToken", req.inviteToken());

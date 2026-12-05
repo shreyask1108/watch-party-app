@@ -29,6 +29,17 @@ public class ParticipantRepository {
         .single();
   }
 
+  /** An open seat in a party that has not ended and is showing {@code contentId} (§9d). */
+  public boolean hasOpenSeatWatching(String userId, String contentId) {
+    return db.sql(
+            "SELECT EXISTS (SELECT 1 FROM participants p JOIN parties x ON x.id = p.party_id"
+                + " WHERE p.user_id = ? AND p.left_at IS NULL"
+                + " AND x.ended_at IS NULL AND x.content_id = ?)")
+        .params(userId, contentId)
+        .query(Boolean.class)
+        .single();
+  }
+
   public void markLeft(long partyId, String userId) {
     db.sql(
             "UPDATE participants SET left_at = now()"
