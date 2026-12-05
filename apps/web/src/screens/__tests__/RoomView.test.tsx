@@ -1,8 +1,8 @@
 import type { Content, Participant, PartyState } from '@watch-party/protocol';
-import { cleanup, fireEvent, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initialRoom, type RoomState } from '../../store/room';
-import { RoomView, type RoomActions } from '../room/RoomView';
+import { graceLeftMs, RoomView, type RoomActions } from '../room/RoomView';
 import { fakeApi, renderWithRouter, resetStores } from './helpers';
 
 afterEach(cleanup);
@@ -37,7 +37,7 @@ function actions(): RoomActions {
     play: vi.fn(), pause: vi.fn(), seek: vi.fn(), selectContent: vi.fn(), endParty: vi.fn(), leave: vi.fn(),
     takeOver: vi.fn(), dismissNotice: vi.fn(), unmute: vi.fn(), retryPlayback: vi.fn(), selectAudio: vi.fn(),
     selectSubtitle: vi.fn(), sendChat: vi.fn(), retryChat: vi.fn(), loadMoreChat: vi.fn(), react: vi.fn(),
-    mute: vi.fn(), kick: vi.fn(),
+    mute: vi.fn(), kick: vi.fn(), jumpBack: vi.fn(), dismissJumpBack: vi.fn(),
   };
 }
 
@@ -153,6 +153,49 @@ describe('status transitions (005 §8.3–8.7)', () => {
   it('a refused title shows its reason next to that title', async () => {
     show(room(true, state('LOBBY'), { contentError: { contentId: 'sintel', message: "That title isn't available in your region." } }));
     expect(await screen.findByText("That title isn't available in your region.")).toBeTruthy();
+  });
+});
+
+describe('host grace (plan 008, 002 §7.3, AC-7)', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('participants see a countdown from graceDeadline, on the server clock, ticking locally', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    // Server is 7ms behind (offsetMs −7): 5:00 from server now, rounded up.
+    const deadline = 1_700_000_000_000 - 7 + 300_000;
+    show(room(false, state('PLAYING', { hostAbsentSince: 1_700_000_000_000, graceDeadline: deadline })));
+    const banner = screen.getByRole('status', { name: 'Host away' });
+    expect(banner.textContent).toContain('Asha lost connection');
+    expect(banner.textContent).toContain('Playback continues');
+    expect(banner.textContent).toContain('5:00');
+    act(() => vi.advanceTimersByTime(61_000));
+    expect(banner.textContent).toContain('3:59');
+    // The participant still has no controls (no host connected anyway).
+    expect(screen.queryByRole('group', { name: 'Playback controls' })).toBeNull();
+  });
+
+  it('graceLeftMs never goes negative', () => {
+    expect(graceLeftMs(1000, 2000, 0)).toBe(0);
+    expect(graceLeftMs(10_000, 2000, 500)).toBe(7500);
+  });
+
+  it('no banner without a deadline', () => {
+    show(room(false, state('PLAYING')));
+    expect(screen.queryByRole('status', { name: 'Host away' })).toBeNull();
+  });
+
+  it('the returning host gets "jump back to mm:ss", and can dismiss it', () => {
+    const a = show(room(true, state('PLAYING', { positionAtHostDisconnect: 754_000 }), { jumpBackMs: 754_000 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Jump back to 12:34' }));
+    expect(a.jumpBack).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(a.dismissJumpBack).toHaveBeenCalled();
+  });
+
+  it('the jump back is also offered after the title ended (SEEK leaves CONTENT_ENDED)', () => {
+    show(room(true, state('CONTENT_ENDED'), { jumpBackMs: 5_000 }));
+    expect(screen.getByRole('button', { name: 'Jump back to 0:05' })).toBeTruthy();
   });
 });
 

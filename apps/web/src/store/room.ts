@@ -47,6 +47,12 @@ export interface RoomState {
   bursts: { key: number; reaction: ReactionId }[];
   /** "Asha joined" / "Kabir left": quiet, at the bottom, gone after a few seconds. */
   presenceToasts: { key: number; text: string }[];
+  /**
+   * Host only: where the host was when they dropped, offered as "jump back"
+   * after they return (FR-7). Null once used, dismissed, or overtaken by any
+   * host command.
+   */
+  jumpBackMs: number | null;
 }
 
 export const initialRoom: RoomState = {
@@ -71,6 +77,7 @@ export const initialRoom: RoomState = {
   chatLoading: false,
   bursts: [],
   presenceToasts: [],
+  jumpBackMs: null,
 };
 
 export const useRoom = create<RoomState>(() => initialRoom);

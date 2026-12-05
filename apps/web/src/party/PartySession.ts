@@ -120,17 +120,32 @@ export class PartySession {
     this.ws.start();
   }
 
+  // Any host command answers the "jump back" offer: the host has taken over.
   hostPlay(): void {
+    this.dismissJumpBack();
     this.engine?.hostPlay();
   }
 
   hostPause(): void {
+    this.dismissJumpBack();
     this.engine?.hostPause();
   }
 
   /** On seek-bar release, not during the drag (001 §11). */
   hostSeek(positionMs: number): void {
+    this.dismissJumpBack();
     this.engine?.hostSeek(Math.max(0, Math.round(positionMs)));
+  }
+
+  /** The returning host's one-tap jump back to where they dropped (FR-7, 002 §7.3). */
+  jumpBack(): void {
+    const to = this.d.store.get().jumpBackMs;
+    if (to === null) return;
+    this.hostSeek(to);
+  }
+
+  dismissJumpBack(): void {
+    if (this.d.store.get().jumpBackMs !== null) this.d.store.set({ jumpBackMs: null });
   }
 
   selectContent(contentId: string): void {
@@ -346,6 +361,9 @@ export class PartySession {
         this.d.store.set({
           phase: 'live',
           you: m.you,
+          // A host connecting with a retained drop position has just come
+          // back from an absence: offer to jump back there (002 §7.3).
+          jumpBackMs: m.you.isHost && m.state.hostAbsentSince === null ? m.state.positionAtHostDisconnect : null,
           state: m.state,
           participants: m.participants,
           content: m.content,
@@ -423,8 +441,27 @@ export class PartySession {
         else if (m.reason === 'KICKED') this.d.store.set({ phase: 'kicked' });
         else this.d.store.set({ phase: 'left' });
         return;
+      case 'HOST_ABSENT': {
+        // STATE carries the same fields; this keeps the countdown right if
+        // that STATE was missed. The countdown renders locally from
+        // graceDeadline (002 §7.3).
+        const current = this.d.store.get().state;
+        if (current) {
+          this.d.store.set({
+            state: { ...current, graceDeadline: m.graceDeadline, positionAtHostDisconnect: m.positionAtHostDisconnect },
+          });
+        }
+        return;
+      }
+      case 'HOST_RETURNED': {
+        const current = this.d.store.get().state;
+        if (current && current.graceDeadline !== null) {
+          this.d.store.set({ state: { ...current, hostAbsentSince: null, graceDeadline: null } });
+        }
+        return;
+      }
       default:
-        // HOST_ABSENT, HOST_RETURNED (plans 007–008); RECONNECT_HINT is handled inside WsClient.
+        // RECONNECT_HINT is handled inside WsClient.
         return;
     }
   }
