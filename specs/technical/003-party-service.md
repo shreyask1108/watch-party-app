@@ -15,8 +15,11 @@ content validation, feedback, and party finalization. Owns Postgres.
   issuing an HS256 JWT with `sub = user_id`, `role = USER | ADMIN`, 24h expiry
 - `role` comes from the identity record. Registration always creates `USER`;
   `ADMIN` accounts exist only in seed data (`users.json`)
-- Mock auth: `POST /v1/auth/register { email }` and
+- Mock auth: `POST /v1/auth/register { email, displayName? }` and
   `POST /v1/auth/login { email }` → `{ token, userId, displayName }`.
+  `displayName` is optional, trimmed, 1–40 characters (else
+  `400 VALIDATION_FAILED`); without it the name is derived from the email's
+  local part
   No password, no OTP — this is a stub standing in for the identity service
 - Every non-public endpoint validates the JWT. The validation path is
   production-shaped; only issuance is mocked
@@ -329,6 +332,7 @@ participants are unaffected.
       "content": { "id": "bbb", "title": "Big Buck Bunny", "posterUrl": "…" } | null,
       "participantCount": 4, "capacity": 20,
       "inviteUrl": "https://…/wp/{token}", "createdAt": "…" } ],
+  "createdToday": 2,
   "recent": [
     { "partyId": "…", "title": "…", "endedAt": "…", "endReason": "HOST_ENDED",
       "peakParticipants": 6 } ] }
@@ -340,6 +344,9 @@ participants are unaffected.
   if Redis is unavailable, return the list with `participantCount: null`
   rather than failing the whole response
 - `recent`: last 10 ended in the past 7 days, no invite link
+- `createdToday`: parties the caller created today, by the same calendar-day
+  rule as `HOST_LIMIT` (Asia/Kolkata, §11). With `open.length` it lets Home
+  show both FR-1 caps; the server stays the only enforcer
 - Rejoin uses the normal join endpoint with the party's current token.
   No special path
 
@@ -486,3 +493,5 @@ contract: clients switch on `code`, never on HTTP status or message text.
 | playback URL | member of a party showing the title → URL; non-member, other title, or left → `403 NOT_PARTICIPANT` |
 | leave keeps mute | leave resets profile `ready`, keeps `muted` |
 | identity persisted | register, restart the adapter, login succeeds |
+| register display name | given name is used; blank or >40 chars → `400`; absent → derived from email |
+| created today | `createdToday` counts today's creates, including ended parties |

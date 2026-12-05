@@ -1,6 +1,6 @@
 # Plan 005 — Web Client (first demo)
 
-**Status:** Approved
+**Status:** In progress
 **Implements:** `specs/technical/001-sync-engine.md` (integration),
 `003-party-service.md` (client side), product FR-1–FR-5
 **Branch:** `feat/005-web-client`
@@ -29,6 +29,25 @@ another browser, and watch in sync with host controls.
       (prompt + retry with `forceHandoff`)
 - [ ] Debug overlay (toggle): drift, offset, seq — invaluable for the demo
 - [ ] Subtitle/audio track selection is local only
+
+## Spec changes made before implementation
+Approved by the user at the start of this plan, committed before the code:
+- Invite route is `/wp/:token`, matching the links the party service issues
+  (005 §1)
+- Login asks for a display name for new accounts; register accepts an
+  optional `displayName` (005 §4; 003 §1)
+- `/create` lets the server decide eligibility: a non-subscriber's visit
+  sends a create, and its `403 SUBSCRIPTION_REQUIRED` renders Upsell and
+  emits `create_party_blocked` (005 §5.2)
+- `GET /v1/me/parties` returns `createdToday` for the Home hero counts
+  (005 §5.1; 003 §9a)
+- Resolved within existing specs: `4403` re-joins and goes home only on
+  `410`; own drift instead of spread and a 0 ready count until plan 007;
+  invite tokens kept per party for re-join (005 §8a, §8b, §9)
+
+Party-service work these require:
+- [ ] Register accepts optional `displayName`
+- [ ] `createdToday` in `GET /v1/me/parties`
 
 ## Tests
 - Component tests for host vs participant capability rendering
