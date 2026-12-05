@@ -242,6 +242,19 @@ Detailed in component specs. In brief:
 | Buffering | Client-local: stall → recover → recompute from anchor → seek. No server involvement |
 | Host disconnect | Node detects → ZADD `grace:deadlines` → broadcast deadline → sweeper ends or reconnect cancels |
 
+## 8a. Realtime connection and command rules
+
+Decided during plan 004 (PR #4). Detail lives in `002-realtime-service.md`.
+
+| Rule | Decision |
+|---|---|
+| Who is a participant | A member still `JOINING` (seat claimed through join, never connected) holds a seat and counts toward capacity, but is left out of `participants` in `SNAPSHOT` and `PRESENCE`. `HANDOFF_PENDING` counts as `CONNECTED` |
+| Host command rate limit | The 5/s limit is a per-socket token bucket. Only the host can send these commands, and the host has one socket, so per socket is per party |
+| `INVALID_COMMAND` text | `ERROR.message` is always a short user-facing sentence the client can display as is (e.g. "That title isn't available in your region."). Never a raw internal error message, internal code, or stack trace. Clients switch on `code` |
+| `serverTime` | `PONG` and `SNAPSHOT` `serverTime` = node clock + an offset to Redis `TIME`, resampled every 30s. It matches anchors (written in Redis time) without a Redis call per `PING` |
+| Connect failures | Party state gone → close `4403`. Redis unreachable during connect → close `1013` (try again later) |
+| Presence ahead of plan 007 | `SELECT_CONTENT` emits one `PRESENCE UPDATED` per member (ready reset), ahead of the rest of presence (heartbeats, `STATUS`, `JOINED`/`LEFT` from realtime) in plan 007 |
+
 ## 9. External dependencies (mocked for this submission)
 
 Catalog, identity, entitlement, and DRM are owned by other teams in

@@ -143,6 +143,13 @@ prompt, and never appears in `Participant` or any broadcast.
 8. Kafka `participant_joined { inviteToken, isSubscriber, rejoin }`
 9. `200 { "wsUrl": "wss://…/ws", "ticket": "…" }`
 
+After join the member is `JOINING`: the seat is held and counts toward
+capacity and `peak_participants`, but realtime leaves the member out of
+`participants` until the WebSocket connects (`000-architecture.md` §8a). If
+the party's Redis state is gone by the time the client connects, realtime
+closes `4403`; if Redis is unreachable, `1013`. Either way the client re-runs
+join, which rehydrates (§5.1) or returns `410 PARTY_ENDED`.
+
 ### 5.1 Rehydration
 If `party:{pid}:state` is missing but Postgres has an active party, rebuild
 state from the row (`status = LOBBY|READY`, `seq = 0`, `content` from the
@@ -198,6 +205,11 @@ host still subscribed, title exists, VOD, `partyEnabled`, host region and
 age. Returns `{ ok, content: Content }` (metadata only, shape in
 `002-realtime-service.md` §1.3; no playback URL) or `{ ok: false, reason }`,
 where `reason` is a content error code from §11.
+
+`reason` is for realtime, not for end users. Realtime never forwards it: it
+sends `ERROR INVALID_COMMAND` with a short user-facing sentence mapped from
+`reason` (`002-realtime-service.md` §3.5), never a raw internal error message
+(`000-architecture.md` §8a).
 
 On success, also writes `content_id` to the `parties` row (and `status =
 READY` if it was `LOBBY`), so Postgres never keeps a stale title after
