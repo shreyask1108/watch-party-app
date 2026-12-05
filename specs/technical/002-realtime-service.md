@@ -198,6 +198,14 @@ On PAUSE/SEEK/END: `ZREM` or re-score. These run outside `apply_cmd.lua`:
 `ZADD` before the script, `ZREM` after it (`000-architecture.md` §6). Sweeper (§8) transitions to
 `CONTENT_ENDED` when `end_at` passes and status is still `PLAYING`.
 
+The new anchor is only known inside the script, so before a `PLAY` the node
+writes a projected end from the state it reads (`now + duration − derived
+position`); after any command it writes the exact `end_at` if the result is
+`PLAYING`, else removes the entry. `SELECT_CONTENT` (status `READY`) removes
+it too. Entering `CONTENT_ENDED` sets `position_ms = duration_ms`,
+`anchor_at = now`, `seq++`, publishes `STATE`, and first `ZADD`s
+`idle:deadlines` at `now + 15 min`.
+
 ### 3.5 SELECT_CONTENT
 1. Host check; status in `LOBBY | READY | CONTENT_ENDED`
 2. Party service validates entitlement + `party_enabled` (internal call).
@@ -360,12 +368,20 @@ Unless the disconnect is a confirmed hand-off (`expected_reconnect:{user_id}`
 in state holds a deadline that has not passed; set by the join path):
 
 ```
-ZADD grace:deadlines grace_deadline pid                 -- before, outside Lua
+ZADD grace:deadlines (now + 60000) pid                  -- before, outside Lua: earliest possible
 host_absent_since = now
 position_at_host_disconnect = derive(state, now)
-grace_deadline = now + 300000
-seq++ ; PUBLISH HOST_ABSENT { graceDeadline, positionAtHostDisconnect }
+grace_deadline = now + (flap cap ? 60000 : 300000)
+seq++ ; PUBLISH STATE ; PUBLISH HOST_ABSENT { graceDeadline, positionAtHostDisconnect }
+ZADD grace:deadlines grace_deadline pid                 -- after: the exact deadline
 ```
+
+The script runs after the host's member status is `RECONNECTING` and skips
+if the host is already back, an absence is already running, or the party
+has ended. The same applies when the liveness sweeper (§7.1) finds the host
+stale: a host whose node died gets grace like a drop. `STATE` goes first
+because the state changed (`seq`, the absence fields); `HOST_ABSENT` is the
+explicit event.
 
 **Playback continues.** Commands are impossible (no host connected).
 Clients render the countdown locally from `graceDeadline`.
@@ -373,14 +389,26 @@ Clients render the countdown locally from `graceDeadline`.
 **Host return** (connect with `user_id == host_user_id`):
 ```
 clear host_absent_since, grace_deadline
-seq++ ; PUBLISH HOST_RETURNED
+seq++ ; PUBLISH STATE ; PUBLISH HOST_RETURNED
 ZREM grace:deadlines pid                                -- after, outside Lua
 ```
 `position_at_host_disconnect` is retained and included in the host's
-snapshot so the UI can offer "jump back to where you left off".
+snapshot so the UI can offer "jump back to where you left off". A heartbeat
+that restores a host wrongly left `RECONNECTING` (§7.1) also runs host
+return. If a new absence began between the script and the `ZREM`, the node
+re-adds that absence's deadline.
 
-**Flap cap:** more than 3 host-absent episodes within 10 minutes → the next
-absence's grace is 60s instead of 300s.
+**Flap cap:** more than 3 host-absent episodes within 10 minutes → that
+absence's grace is 60s instead of 300s. The 4th absence starting within
+10 minutes is the first to get 60s. Episode start times are kept in the
+state hash as `host_absences` (`000-architecture.md` §5.1), trimmed to the
+window each time an absence starts. It is shared Redis state, so a
+reconnect through another node can't reset the penalty.
+
+**Clocks.** `host_absent_since`, `grace_deadline`,
+`position_at_host_disconnect` and the content and idle re-checks (§8) use
+the node's Redis-synced clock passed into the script, as seat and heartbeat
+deadlines do. Anchors written by `apply_cmd.lua` still use Redis `TIME`.
 
 ## 8. Sweepers
 
@@ -389,30 +417,43 @@ One goroutine per sweeper, every 5s, on all nodes, each run guarded by
 
 | Sweeper | Reads | Action per overdue item |
 |---|---|---|
-| `grace` | `grace:deadlines` | Lua: **re-check `host_absent_since` still set**, then end party `HOST_TIMEOUT` |
+| `grace` | `grace:deadlines` | Lua: **re-check `host_absent_since` still set** and `grace_deadline` passed, then end party `HOST_TIMEOUT`. Absent but not yet due (a later episode, or the early pre-write) → re-score to `grace_deadline` |
 | `seats` | `seat:reconnect` | Lua: re-check status still `RECONNECTING`, then release seat |
-| `content` | `content:ends` | Lua: re-check status `PLAYING` and derived position ≥ duration, then `CONTENT_ENDED` |
-| `idle` | `idle:deadlines` | End `IDLE` if no activity for 15 min in `CONTENT_ENDED`, or 10 min with zero members |
+| `content` | `content:ends` | Lua: re-check status `PLAYING` and derived position ≥ duration, then `CONTENT_ENDED` (§3.4). Still playing, not at the end → re-score to the projected end |
+| `idle` | `idle:deadlines` | Lua: nobody in the room (every member `JOINING` or none) → end `ABANDONED` if nobody ever entered (`party:{pid}:heartbeats` empty), else `IDLE`. Otherwise, in `CONTENT_ENDED` with no activity for 15 min → `IDLE`; activity is the later of the title ending (`anchor_at`) and the latest chat message's `serverTs`, else re-score to that + 15 min. Anything else → remove |
 | `liveness` | `heartbeats` (score ≤ now − 15000) | Lua: **re-check status still `CONNECTED`/`BUFFERING` and `party:{pid}:heartbeats` still stale**, then `RECONNECTING`; `ZADD seat:reconnect` before it unless host (§7.1). Removes the entry only if its score is unchanged |
 
 Re-checks inside the Lua script resolve the host-returns-at-4:59 race: both
 operations serialize on the same slot. The sweeper's Lua touches only party
-keys; it `ZREM`s the timer entry afterwards, as a separate command, whether or
-not the re-check passed (`000-architecture.md` §6).
+keys. Afterwards, as a separate command, it re-scores the timer entry if the
+script reports a later deadline, else removes it only if its score is
+unchanged since the sweeper read it (`000-architecture.md` §6).
+
+The empty-party entry on `idle:deadlines` is written by the party service
+at create (`003-party-service.md` §3 step 9). The host's seat is never
+released, so once the host has entered, the room is never empty and host
+grace ends an abandoned party instead.
 
 Sweeper lag (`now − oldest overdue score`) is exported as a metric; alert at
 10s.
 
 ## 9. Ending a party
 
-Lua `end_party.lua`: status → `ENDED`, `seq++` (party keys only). Then
-`ZREM` the party from all timer sets, as separate commands, and:
-1. `PUBLISH PARTY_ENDED { reason }`
-2. Keep sockets open 10s (feedback may be submitted), then close `1000`
+Lua `end_party.lua`: status → `ENDED`, `end_reason` set, `seq++` (party keys
+only). One script for every end; its mode is `HOST_ENDED` (host check),
+`HOST_TIMEOUT` or `IDLE`, and the sweeper modes do their §8 re-checks
+inside it. Then `ZREM` the party from all timer sets, as separate commands,
+and:
+1. `PUBLISH STATE`, then `PARTY_ENDED { reason }`
+2. Keep sockets open 10s (feedback may be submitted), then close `1000`.
+   Each node closes its own sockets 10s after delivering `PARTY_ENDED`;
+   these closes start no seat hold or host grace
 3. Call party service `POST /internal/parties/{id}/finalize` with per-user
    `watched_ms` and `peakParticipants` from the state's `peak_participants`
-4. Kafka `party_ended { reason }`
-5. Leave Redis keys to TTL (shortened to 1h)
+4. Kafka `party_ended { reason, peakParticipants }`. `durationMs`
+   (`004-analytics.md` §3) is added in plan 009
+5. Leave Redis keys to TTL (shortened to 1h: state, members, profiles,
+   watched, heartbeats, chat, kicked)
 
 Reasons: `HOST_ENDED`, `HOST_TIMEOUT`, `IDLE`, `ABANDONED`.
 
@@ -465,6 +506,9 @@ overflows, sweeper lag, reported drift p50/p99 (from heartbeats).
 | chat dedup | same `clientMsgId` twice → one message |
 | grace expiry | host disconnect → `HOST_ABSENT` → 300s (fake time) → `PARTY_ENDED HOST_TIMEOUT` |
 | grace race | host reconnect at deadline − 1ms with sweeper running → party survives |
+| flap cap | 4th host absence within 10 min → 60s grace; back to 300s once the window passes |
+| playback during grace | `HOST_ABSENT` leaves status and anchor unchanged (AC-8) |
+| idle | 15 min in `CONTENT_ENDED` after the last chat → `IDLE`; never-entered party → `ABANDONED`; emptied party → `IDLE` |
 | double sweeper | two sweepers, one party → ended exactly once |
 | seat hold | participant drop, reconnect at 59s → same seat; at 61s → seat released |
 | content end | play to duration → `CONTENT_ENDED`, chat still accepted (AC-14) |

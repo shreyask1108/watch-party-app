@@ -1,5 +1,5 @@
 import type { Participant, PartyStatus, ReactionId } from '@watch-party/protocol';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { formatTime, PRESENCE_LABEL, STATUS_LABEL } from '../../app/format';
 import { AvatarChip } from '../../components/AvatarChip';
@@ -41,6 +41,8 @@ export interface RoomActions {
   react(id: ReactionId): void;
   mute(userId: string, muted: boolean): void;
   kick(userId: string): void;
+  jumpBack(): void;
+  dismissJumpBack(): void;
 }
 
 export interface RoomViewProps {
@@ -110,6 +112,16 @@ export function RoomView({ room, partyTitle, inviteUrl, media, tracks, player, a
       <ErrorBanner message={room.notice} onDismiss={actions.dismissNotice} />
       {room.connection === 'reconnecting' && room.phase === 'live' && (
         <div className="banner">Reconnecting…</div>
+      )}
+      {!isHost && room.state?.graceDeadline != null && room.state.status !== 'ENDED' && (
+        <HostAbsentBanner deadline={room.state.graceDeadline} offsetMs={room.view?.offsetMs ?? 0} hostName={hostName} />
+      )}
+      {isHost && room.jumpBackMs !== null && status !== 'LOBBY' && status !== 'READY' && status !== 'ENDED' && (
+        <div className="banner" role="status">
+          Welcome back.{' '}
+          <PrimaryButton onClick={actions.jumpBack}>Jump back to {formatTime(room.jumpBackMs)}</PrimaryButton>{' '}
+          <button type="button" className="link" onClick={actions.dismissJumpBack}>Dismiss</button>
+        </div>
       )}
 
       <div className="room-body">
@@ -234,6 +246,27 @@ function MainOverlay(props: { room: RoomState; isHost: boolean; hostName: string
     default:
       return null;
   }
+}
+
+/** Seconds left of the host's grace window, counted down locally from graceDeadline (002 §7.3, AC-7). */
+export function graceLeftMs(deadline: number, localNow: number, offsetMs: number): number {
+  return Math.max(0, deadline - (localNow + offsetMs));
+}
+
+function HostAbsentBanner(props: { deadline: number; offsetMs: number; hostName: string }) {
+  const { deadline, offsetMs, hostName } = props;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  // Whole seconds, rounded up: "0:00" only once time is really up.
+  const left = Math.ceil(graceLeftMs(deadline, now, offsetMs) / 1000) * 1000;
+  return (
+    <div className="banner banner-warn" role="status" aria-label="Host away">
+      {hostName} lost connection. Playback continues — the party ends in {formatTime(left)} unless they&apos;re back.
+    </div>
+  );
 }
 
 function HostControls(props: {

@@ -6,6 +6,7 @@ package com.watchparty.party.live;
  */
 public final class RedisKeys {
   public static final String SEAT_RECONNECT = "seat:reconnect";
+  public static final String IDLE_DEADLINES = "idle:deadlines";
 
   private RedisKeys() {}
 

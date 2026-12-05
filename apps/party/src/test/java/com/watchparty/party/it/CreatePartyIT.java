@@ -14,6 +14,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.core.RedisCallback;
 
 /** Spec 003 §3 and §12: create party. */
 class CreatePartyIT extends IntegrationTest {
@@ -51,6 +52,10 @@ class CreatePartyIT extends IntegrationTest {
     assertThat(redis.getExpire("party:{" + pid + "}:state")).isPositive();
     String token = url.substring(url.lastIndexOf('/') + 1);
     assertThat(redis.opsForValue().get("invite:" + token)).isEqualTo(Long.toString(pid));
+    // Realtime's idle sweeper closes it if nobody enters within 10 minutes (002 §8).
+    long redisNow = redis.execute((RedisCallback<Long>) c -> c.serverCommands().time());
+    assertThat(redis.opsForZSet().score("idle:deadlines", Long.toString(pid)))
+        .isBetween(redisNow + 590_000.0, redisNow + 600_000.0);
 
     assertThat(events().ofType("party_created")).singleElement()
         .satisfies(e -> assertThat(e.props()).containsEntry("contentId", "bbb").containsEntry("capacity", 20));

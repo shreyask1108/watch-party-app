@@ -403,10 +403,14 @@ func TestNodeRestartLosesNoState(t *testing.T) {
 		t.Fatalf("socket survived its node: %v", err)
 	}
 
-	// The client re-runs join (new ticket) and lands on B.
+	// The client re-runs join (new ticket) and lands on B. Playback is
+	// untouched; the host's drop and return each bumped seq (002 §7.3).
 	_, snap := b.connect(t, p.ticket("u_asha", "d1"))
-	if !reflect.DeepEqual(snap.State, played.State) {
-		t.Fatalf("state after restart = %+v, want %+v", snap.State, played.State)
+	want := played.State
+	want.Seq += 2
+	want.PositionAtHostDisconnect = snap.State.PositionAtHostDisconnect
+	if !reflect.DeepEqual(snap.State, want) || snap.State.PositionAtHostDisconnect == nil {
+		t.Fatalf("state after restart = %+v, want %+v", snap.State, want)
 	}
 }
 
@@ -515,6 +519,6 @@ func TestContentRejectionMessages(t *testing.T) {
 
 // applyState runs ApplyCmd and keeps the state, for tests of the script's semantics.
 func applyState(s *store.Store, ctx context.Context, pid, userId string, action protocol.CommandAction, seek *int64) (protocol.PartyState, error) {
-	live, err := s.ApplyCmd(ctx, pid, userId, action, seek)
+	live, err := s.ApplyCmd(ctx, pid, userId, action, seek, time.Now().UnixMilli())
 	return live.State, err
 }

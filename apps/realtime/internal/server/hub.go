@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/store"
@@ -22,6 +23,8 @@ const subscribeTimeout = 5 * time.Second
 // sockets, and unsubscribes when the last one goes (002 §4).
 type hub struct {
 	ps *redis.PubSub
+	// endedLinger is how long a socket stays open after PARTY_ENDED (002 §9).
+	endedLinger time.Duration
 
 	mu      sync.Mutex
 	parties map[string]*localParty
@@ -33,8 +36,8 @@ type localParty struct {
 	subscribed chan struct{}
 }
 
-func newHub(rdb redis.UniversalClient) *hub {
-	return &hub{ps: rdb.Subscribe(context.Background()), parties: map[string]*localParty{}}
+func newHub(rdb redis.UniversalClient, endedLinger time.Duration) *hub {
+	return &hub{ps: rdb.Subscribe(context.Background()), endedLinger: endedLinger, parties: map[string]*localParty{}}
 }
 
 // add registers c and returns once the node is subscribed to its party, so
@@ -206,6 +209,15 @@ func (h *hub) deliver(pid string, payload []byte, onDeliver func(string, int), o
 	}
 	delivered := 0
 	for _, c := range targets {
+		if head.Type == "PARTY_ENDED" {
+			// Every node closes its own sockets: open long enough for
+			// feedback, then 1000 (002 §9 step 2). The close starts no hold.
+			c.markEnding(endingPartyEnded)
+			c.enqueue(env.Message)
+			time.AfterFunc(h.endedLinger, func() { c.close(websocket.StatusNormalClosure, "party ended") })
+			delivered++
+			continue
+		}
 		if head.Type != "FORCE_DISCONNECT" {
 			c.enqueue(env.Message)
 			delivered++

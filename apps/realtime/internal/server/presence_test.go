@@ -219,7 +219,7 @@ func TestSeatHoldExpiry(t *testing.T) {
 	n.dial(t, p.ticket("u_kabir", "phone")).expectClosed(closeNotMember)
 }
 
-// The host's absence is host grace (plan 008), never a seat release.
+// The host's absence is host grace (002 §7.3), never a seat release.
 func TestHostDropIsNotOnTheSeatTimer(t *testing.T) {
 	clock := newFakeTime()
 	n := startNode(t, withFakeTime(clock))
@@ -231,6 +231,8 @@ func TestHostDropIsNotOnTheSeatTimer(t *testing.T) {
 	if got := kabir.expectPresence(protocol.PresenceEventUpdated); !got.IsHost || got.Presence != protocol.PresenceReconnecting {
 		t.Fatalf("after host drop: %+v", got)
 	}
+	kabir.expect(protocol.TypeState, nil)
+	kabir.expect(protocol.TypeHostAbsent, nil)
 	if p.seatTimer("u_asha") != 0 {
 		t.Fatal("host seat is on the seat timer")
 	}
@@ -583,7 +585,7 @@ func TestLivenessCatchesAHardKilledNode(t *testing.T) {
 }
 
 // Members heartbeating on a live node are never touched; a stale host is
-// held without a seat timer (host absence is host grace, plan 008).
+// held without a seat timer and gets host grace instead (002 §7.3).
 func TestLivenessSparesLiveMembersAndTheHostSeat(t *testing.T) {
 	clock := newFakeTime()
 	a, b := startNode(t, withFakeTime(clock)), startNode(t, withFakeTime(clock))
@@ -603,6 +605,9 @@ func TestLivenessSparesLiveMembersAndTheHostSeat(t *testing.T) {
 	if p.seatTimer("u_asha") != 0 {
 		t.Fatal("host seat is on the seat timer")
 	}
+	// A host whose node died gets host grace, as a drop would (002 §7.3).
+	kabir.expect(protocol.TypeState, nil)
+	kabir.expect(protocol.TypeHostAbsent, nil)
 	kabir.quiet(100 * time.Millisecond)
 	if m := p.member("u_kabir"); m != "phone|CONNECTED|" {
 		t.Fatalf("live member = %q", m)

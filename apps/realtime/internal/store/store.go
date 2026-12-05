@@ -135,28 +135,28 @@ func (s *Store) RedeemTicket(ctx context.Context, ticket string) (Ticket, error)
 // Connect marks the member connected and records their profile (002 §2 steps
 // 4–5), and counts as a heartbeat at now. previous is the member's status
 // before: CONNECTED or BUFFERING means another tab on the same device may
-// still hold a socket.
-func (s *Store) Connect(ctx context.Context, t Ticket, now int64) (previous string, err error) {
+// still hold a socket. hostId is the party's host.
+func (s *Store) Connect(ctx context.Context, t Ticket, now int64) (previous, hostId string, err error) {
 	res, err := connectScript.Run(ctx, s.rdb,
 		[]string{stateKey(t.Pid), membersKey(t.Pid), profilesKey(t.Pid), heartbeatsKey(t.Pid)},
 		t.UserId, t.DeviceId, t.DisplayName, int64(PartyTTL.Seconds()), now).StringSlice()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	switch res[0] {
 	case "OK":
 	case "NO_STATE", "NOT_MEMBER":
-		return "", ErrNotMember
+		return "", "", ErrNotMember
 	case "DEVICE_MISMATCH":
-		return "", ErrDeviceMismatch
+		return "", "", ErrDeviceMismatch
 	default:
-		return "", fmt.Errorf("connect.lua returned %q", res[0])
+		return "", "", fmt.Errorf("connect.lua returned %q", res[0])
 	}
 	// Outside the script: the timer sets live on another slot (000 §6).
 	if err := s.rdb.ZRem(ctx, seatReconnect, seatEntry(t.Pid, t.UserId)).Err(); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return res[1], s.rdb.ZAdd(ctx, heartbeats, redis.Z{Score: float64(now), Member: seatEntry(t.Pid, t.UserId)}).Err()
+	return res[1], res[2], s.rdb.ZAdd(ctx, heartbeats, redis.Z{Score: float64(now), Member: seatEntry(t.Pid, t.UserId)}).Err()
 }
 
 // Snapshot is everything SNAPSHOT needs from Redis, read in one round trip.
@@ -369,14 +369,34 @@ func (s *Store) ReadParticipants(ctx context.Context, pid string, hostUserId str
 	return participants(membersCmd.Val(), profilesCmd.Val(), hostUserId), nil
 }
 
-// ApplyCmd runs apply_cmd.lua (002 §3.3). seekMs is required for SEEK.
-func (s *Store) ApplyCmd(ctx context.Context, pid, userId string, action protocol.CommandAction, seekMs *int64) (Live, error) {
+// ApplyCmd runs apply_cmd.lua (002 §3.3) and keeps content:ends in step
+// (§3.4). seekMs is required for SEEK. now is server time, for the projected
+// end written before a PLAY: the entry exists before the party is PLAYING,
+// and is re-scored to the exact end from the new anchor after (000 §6).
+func (s *Store) ApplyCmd(ctx context.Context, pid, userId string, action protocol.CommandAction, seekMs *int64, now int64) (Live, error) {
 	seek := ""
 	if seekMs != nil {
 		seek = strconv.FormatInt(*seekMs, 10)
 	}
-	return runStateScript(ctx, s.rdb, applyCmdScript, []string{stateKey(pid)},
+	if action == protocol.CommandActionPlay {
+		if before, ok, err := s.ReadState(ctx, pid); err != nil {
+			return Live{}, err
+		} else if ok && before.State.HostUserId == userId && before.State.DurationMs > 0 {
+			remaining := before.State.DurationMs - before.State.PositionMs
+			if before.State.Status == protocol.PartyStatusPlaying {
+				remaining = before.State.DurationMs - (before.State.PositionMs + now - before.State.AnchorAt)
+			}
+			if err := s.rdb.ZAdd(ctx, contentEnds, redis.Z{Score: float64(now + max(remaining, 0)), Member: pid}).Err(); err != nil {
+				return Live{}, err
+			}
+		}
+	}
+	live, err := runStateScript(ctx, s.rdb, applyCmdScript, []string{stateKey(pid)},
 		userId, string(action), seek, int64(PartyTTL.Seconds()))
+	if err != nil {
+		return Live{}, err
+	}
+	return live, s.scheduleContentEnd(ctx, pid, live.State)
 }
 
 // SelectContent runs select_content.lua (002 §3.5 steps 3–4).
@@ -385,37 +405,13 @@ func (s *Store) SelectContent(ctx context.Context, pid, userId string, c protoco
 	if err != nil {
 		return Live{}, err
 	}
-	return runStateScript(ctx, s.rdb, selectContentScript, []string{stateKey(pid), profilesKey(pid)},
+	live, err := runStateScript(ctx, s.rdb, selectContentScript, []string{stateKey(pid), profilesKey(pid)},
 		userId, c.Id, c.DurationMs, string(meta), int64(PartyTTL.Seconds()))
-}
-
-// Ended is the outcome of EndParty: the final state and the peak to report.
-type Ended struct {
-	Live
-	PeakParticipants int64
-}
-
-// EndParty runs end_party.lua, then removes the party from every timer set as
-// separate commands (002 §9, 000 §6). userId "" is a system end.
-func (s *Store) EndParty(ctx context.Context, pid, userId string) (Ended, error) {
-	fields, err := runScript(ctx, s.rdb, endPartyScript,
-		[]string{stateKey(pid), membersKey(pid), profilesKey(pid), watchedKey(pid), heartbeatsKey(pid)},
-		userId, int64(EndedTTL.Seconds()))
 	if err != nil {
-		return Ended{}, err
+		return Live{}, err
 	}
-	pipe := s.rdb.Pipeline()
-	pipe.ZRem(ctx, graceDeadlines, pid)
-	pipe.ZRem(ctx, contentEnds, pid)
-	pipe.ZRem(ctx, idleDeadlines, pid)
-	// seat:reconnect and heartbeats entries are "pid:uid"; their sweepers
-	// discard an ended party's entries.
-	if _, err := pipe.Exec(ctx); err != nil {
-		return Ended{}, err
-	}
-	peak, _ := strconv.ParseInt(fields["peak_participants"], 10, 64)
-	live, err := decodeLive(fields)
-	return Ended{Live: live, PeakParticipants: peak}, err
+	// READY: nothing is playing, so no projected end (002 §3.4).
+	return live, s.scheduleContentEnd(ctx, pid, live.State)
 }
 
 // ClaimRebroadcast elects this node to republish the party's state for the
@@ -455,11 +451,7 @@ func runScript(ctx context.Context, rdb redis.UniversalClient, sc *redis.Script,
 	default:
 		return nil, &Rejection{Code: protocol.ErrorCode(res[0])}
 	}
-	fields := make(map[string]string, (len(res)-1)/2)
-	for i := 1; i+1 < len(res); i += 2 {
-		fields[res[i]] = res[i+1]
-	}
-	return fields, nil
+	return pairs(res[1:]), nil
 }
 
 // decodeState maps the state hash (000 §5.1) to PartyState. Empty fields travel as null.

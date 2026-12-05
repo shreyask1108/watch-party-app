@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.core.script.RedisScript;
@@ -26,6 +27,13 @@ public class LiveParty {
   static final Duration INVITE_TTL = Duration.ofHours(24);
   static final Duration TICKET_TTL = Duration.ofSeconds(60);
   static final Duration REHYDRATE_GUARD = Duration.ofMillis(5_000);
+
+  /**
+   * A party nobody enters is closed by realtime's idle sweeper after this long
+   * (002-realtime-service.md §8): it would otherwise hold one of the host's active-party slots
+   * forever.
+   */
+  public static final Duration EMPTY_PARTY_CLOSE = Duration.ofMinutes(10);
 
   private static final RedisScript<List<Object>> CLAIM_SEAT = script("claim_seat.lua", list());
   private static final RedisScript<Long> RELEASE_SEAT = script("release_seat.lua", Long.class);
@@ -52,8 +60,19 @@ public class LiveParty {
    */
   record ContentMeta(String id, String title, long durationMs, String posterUrl) {}
 
-  /** Writes state if absent. Returns true if this call wrote it. */
+  /**
+   * Writes state if absent. Returns true if this call wrote it. First schedules the empty-party
+   * check on {@code idle:deadlines}, as a separate command before the state write
+   * (000-architecture.md §6); NX, so an existing deadline is left alone. The sweeper re-checks
+   * the party, so the entry is harmless once someone is in the room.
+   */
   public boolean seedState(Seed seed) {
+    redis
+        .opsForZSet()
+        .addIfAbsent(
+            RedisKeys.IDLE_DEADLINES,
+            Long.toString(seed.partyId()),
+            redisNowMs() + EMPTY_PARTY_CLOSE.toMillis());
     Map<String, String> fields = new LinkedHashMap<>();
     Optional<Title> t = seed.content();
     fields.put("status", seed.status());
@@ -82,6 +101,12 @@ public class LiveParty {
     Long written =
         redis.execute(SEED_STATE, List.of(RedisKeys.state(seed.partyId())), args.toArray());
     return written != null && written == 1;
+  }
+
+  /** Redis TIME in epoch ms: the clock every realtime deadline is written in. */
+  private long redisNowMs() {
+    Long now = redis.execute((RedisCallback<Long>) c -> c.serverCommands().time());
+    return now != null ? now : System.currentTimeMillis();
   }
 
   /** Live state fields, or empty if the state key is missing. */

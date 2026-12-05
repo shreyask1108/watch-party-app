@@ -76,7 +76,7 @@ func (n *Node) handleChat(ctx context.Context, c *conn, m *protocol.ChatSendMess
 		name = c.ticket.DisplayName
 	}
 	msg := protocol.ChatMessage{
-		MsgId: n.cfg.Ids.Next(), ClientMsgId: ref, UserId: uid, DisplayName: name, Text: text, ServerTs: n.clock.Now(),
+		MsgId: n.cfg.Ids.Next(), ClientMsgId: ref, UserId: uid, DisplayName: name, Text: text, ServerTs: n.now(),
 	}
 	// 4, 6, 7 in one script.
 	err = n.store.AppendChat(ctx, pid, msg, envelope(nil, protocol.ChatBroadcastMessage{Type: protocol.TypeChat, ChatMessage: msg}))

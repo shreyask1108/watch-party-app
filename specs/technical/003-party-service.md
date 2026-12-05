@@ -93,7 +93,13 @@ Steps, in order:
 9. **After commit**, seed Redis (`000-architecture.md` §6):
    `state` with `status = READY` if content else `LOBBY`, `seq = 0`,
    `host_user_id`, `capacity`, `duration_ms`, `content` (metadata JSON, or
-   `""`), `peak_participants = 0`; `invite:{token}`; empty members
+   `""`), `peak_participants = 0`; `invite:{token}`; empty members.
+   First, as a separate command (`000` §6), schedule the empty-party check:
+   `ZADD idle:deadlines NX (Redis TIME + 10 min) party_id`. If nobody has
+   entered by then, realtime's idle sweeper ends the party `ABANDONED`
+   (`002-realtime-service.md` §8), which frees the host's active-party slot.
+   `NX` leaves an existing deadline alone. The entry is harmless once
+   someone is in the room: the sweeper re-checks and drops it
 10. Replace the marker with the response at `idem:{key}` (24h)
 11. Kafka `party_created`
 12. `201`:
@@ -203,7 +209,8 @@ don't inflate the invite funnel.
 If `party:{pid}:state` is missing but Postgres has an active party, rebuild
 state from the row (`status = LOBBY|READY`, `seq = 0`, `content` from the
 catalog) before claiming. `peak_participants` restarts at 0.
-Guarded with `SET rehydrate:{pid} NX PX 5000`.
+Guarded with `SET rehydrate:{pid} NX PX 5000`. Rehydration seeds through the
+same path as create, so it schedules the empty-party check too (§3 step 9).
 
 ### 5.2 `claim_seat.lua`
 

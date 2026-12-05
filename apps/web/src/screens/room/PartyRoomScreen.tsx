@@ -128,6 +128,8 @@ export function PartyRoomScreen() {
         react: (id) => session?.react(id),
         mute: (userId, muted) => session?.mute(userId, muted),
         kick: (userId) => session?.kick(userId),
+        jumpBack: () => session?.jumpBack(),
+        dismissJumpBack: () => session?.dismissJumpBack(),
       }}
     />
   );

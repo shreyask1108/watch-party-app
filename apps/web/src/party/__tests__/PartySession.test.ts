@@ -203,6 +203,46 @@ describe('PartySession', () => {
     }
   });
 
+  it('HOST_ABSENT / HOST_RETURNED keep the grace deadline in state (002 §7.3)', async () => {
+    const h = setup();
+    const s = await h.open();
+    s.receive(snapshot(false, { status: 'PLAYING', contentId: 'bbb', durationMs: 600_000 }, bbb));
+    // Even if the STATE that carried it was missed, HOST_ABSENT is enough to count down.
+    s.receive({ type: 'HOST_ABSENT', graceDeadline: 1_700_000_300_000, positionAtHostDisconnect: 42_000 });
+    expect(h.room().state?.graceDeadline).toBe(1_700_000_300_000);
+    expect(h.room().state?.positionAtHostDisconnect).toBe(42_000);
+    // Playback isn't touched: still PLAYING.
+    expect(h.room().state?.status).toBe('PLAYING');
+    s.receive({ type: 'HOST_RETURNED' });
+    expect(h.room().state?.graceDeadline).toBeNull();
+    expect(h.room().state?.hostAbsentSince).toBeNull();
+  });
+
+  it('a returning host is offered a jump back; any host command or a jump answers it', async () => {
+    const h = setup();
+    const s = await h.open();
+    s.receive(snapshot(true, { status: 'PLAYING', contentId: 'bbb', durationMs: 600_000, positionAtHostDisconnect: 95_000 }, bbb));
+    expect(h.room().jumpBackMs).toBe(95_000);
+    h.session.jumpBack();
+    expect(s.sent.find((m) => m.type === 'CMD')).toMatchObject({ action: 'SEEK', positionMs: 95_000 });
+    expect(h.room().jumpBackMs).toBeNull();
+
+    // Another return: a plain PAUSE also dismisses the offer.
+    s.receive(snapshot(true, { status: 'PLAYING', contentId: 'bbb', durationMs: 600_000, positionAtHostDisconnect: 10_000, seq: 9 }, bbb));
+    expect(h.room().jumpBackMs).toBe(10_000);
+    h.session.hostPause();
+    expect(h.room().jumpBackMs).toBeNull();
+  });
+
+  it('participants and a host with nothing retained get no jump-back offer', async () => {
+    const p = setup();
+    (await p.open()).receive(snapshot(false, { positionAtHostDisconnect: 95_000 }));
+    expect(p.room().jumpBackMs).toBeNull();
+    const fresh = setup();
+    (await fresh.open()).receive(snapshot(true));
+    expect(fresh.room().jumpBackMs).toBeNull();
+  });
+
   it('DEVICE_CONFLICT asks first; taking over re-joins with forceHandoff', async () => {
     let conflict = true;
     const h = setup({

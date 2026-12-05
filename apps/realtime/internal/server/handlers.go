@@ -87,7 +87,7 @@ func (n *Node) handleCmd(ctx context.Context, c *conn, m *protocol.CmdMessage) {
 	if m.Action == protocol.CommandActionSeek {
 		seek = m.PositionMs
 	}
-	live, err := n.store.ApplyCmd(ctx, c.ticket.Pid, c.ticket.UserId, m.Action, seek)
+	live, err := n.store.ApplyCmd(ctx, c.ticket.Pid, c.ticket.UserId, m.Action, seek, n.now())
 	if err != nil {
 		n.storeFailure(c, "CMD", err, &ref)
 		return
@@ -155,22 +155,17 @@ func (n *Node) handleSelectContent(ctx context.Context, c *conn, m *protocol.Sel
 	}
 }
 
-// handleEndParty is the minimal end (002 §3.6, §9): ENDED, publish, finalize.
-// The 10s socket grace and Kafka event come with the full end flow (plan 008).
+// handleEndParty is END_PARTY (002 §3.6): end now with HOST_ENDED, no grace.
 func (n *Node) handleEndParty(ctx context.Context, c *conn) {
 	if !n.allowHostCommand(c, nil) {
 		return
 	}
-	ended, err := n.store.EndParty(ctx, c.ticket.Pid, c.ticket.UserId)
+	ended, err := n.store.EndParty(ctx, c.ticket.Pid, c.ticket.UserId, n.now())
 	if err != nil {
 		n.storeFailure(c, "END_PARTY", err, nil)
 		return
 	}
-	pid := c.ticket.Pid
-	n.publish(ctx, pid, ended.Message())
-	n.publish(ctx, pid, protocol.PartyEndedMessage{Type: protocol.TypePartyEnded, Reason: protocol.EndReasonHostEnded})
-	// Frees the host's active-party slot (003 §3 step 4) and flushes watch time (004 §4).
-	n.goBackground(func() { n.finalize(pid, protocol.EndReasonHostEnded, ended.PeakParticipants) })
+	n.partyEnded(ctx, c.ticket.Pid, ended)
 }
 
 // finalize retries with backoff; the endpoint is idempotent.
