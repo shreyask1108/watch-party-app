@@ -3,10 +3,13 @@ package httpapi
 
 import "net/http"
 
-// NewMux returns the service's HTTP handler.
-func NewMux() *http.ServeMux {
+// NewMux returns the service's HTTP handler; register adds the admin API.
+func NewMux(register ...func(*http.ServeMux)) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
+	for _, r := range register {
+		r(mux)
+	}
 	return mux
 }
 
