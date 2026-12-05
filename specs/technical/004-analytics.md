@@ -375,7 +375,10 @@ Served by the analytics service. Base path `/v1/admin/metrics`.
 - Responses contain **aggregates only**. Never `user_id`, email, display
   name, or chat text (AC-19). Enforced by response DTOs that have no such
   fields, plus a test that scans every response
-- Rate limit 60 req/min per admin, per analytics node → `429 RATE_LIMITED`
+- Rate limit 60 req/min per admin, per analytics node → `429 RATE_LIMITED`:
+  a token bucket of 60, refilled at one a second
+- Any other path under `/v1/admin/` gets the same 401/403 check, then
+  `404 NOT_FOUND`
 - Errors use `003` §11's shape `{ code, message }`
 
 ### 8.2 Common parameters
@@ -384,7 +387,34 @@ Served by the analytics service. Base path `/v1/admin/metrics`.
 | `from`, `to` | last 7 days | ISO date, inclusive (Asia/Kolkata days); range ≤ 90 days else `422 INVALID_RANGE`; malformed → `400 VALIDATION_FAILED` |
 | `granularity` | `day` | `day \| week` (time series only) |
 
-Responses cached 60s per parameter set. Aggregates are minutes-fresh anyway.
+Range edge cases:
+- Neither given: the last 7 days, today (Asia/Kolkata) included
+- Only `from`: 7 days starting at `from`. Only `to`: 7 days ending at `to`
+- `from` after `to` → `422 INVALID_RANGE`, as is a range over 90 days
+  (90 inclusive days is allowed)
+- An unknown `metric`, `granularity`, `funnel`, `window`, `rating` or
+  `limit` value → `400 VALIDATION_FAILED`
+
+What the range selects, per endpoint (a timestamp is in range if it falls
+on one of the range's Asia/Kolkata days):
+
+| Endpoint / metric | Filtered on |
+|---|---|
+| `/overview` parties, participants, watch %, completion, end reasons, interactions | the party's `created_at` (its participation rows follow the party) |
+| `/overview` rating | the feedback's `created_at` |
+| `/timeseries` `parties`, `completion_rate` | party `created_at` |
+| `/timeseries` `participants`, `non_subscriber_watch_pct` | participation `joined_at` |
+| `/timeseries` `rating_mean` | feedback `created_at` |
+| `/funnel` | the funnel day (`funnel_daily.day`) |
+| `/conversion` | each arm's `exposed_at` |
+| `/feedback` | feedback `created_at` |
+
+Time-series buckets are days, or weeks starting Monday (the first bucket
+may begin before `from`); the bucket is the Asia/Kolkata date of its first
+day.
+
+Responses cached 60s per parameter set (the resolved `from`/`to` included).
+Aggregates are minutes-fresh anyway.
 
 ### 8.3 Endpoints
 
@@ -451,6 +481,12 @@ dashboard shows it as a warning instead of a headline lift number.
   "nextCursor": "…" }
 ```
 No author field exists to return.
+- Newest first, by `createdAt`, then by the feedback's random `event_id`
+- `limit` 1–100, default 50; `rating` 1–5 filters to that rating
+- `nextCursor` is opaque: an encoding of the last item's `createdAt` and
+  `event_id` (never the author key), passed back as `cursor` for the next
+  page; `null` on the last page. A cursor that doesn't decode → `400
+  VALIDATION_FAILED`
 
 **Engineering SLIs** are not served here. They live in Prometheus and are
 viewed in Grafana; the dashboard links out to it.

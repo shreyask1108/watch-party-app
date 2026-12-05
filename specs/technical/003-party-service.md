@@ -322,6 +322,9 @@ from null), so retries never double-count (`004-analytics.md` §3):
   with its final `watched_ms`; `contentDurationMs` from the catalog, or
   null if no title was selected
 
+Both are published only after the transaction commits, so a failed commit
+followed by a retry can't emit twice.
+
 ## 6b. Participant removed (internal)
 
 `POST /internal/parties/{id}/participants/{userId}/removed` → `204`
@@ -393,11 +396,16 @@ Migrations: Flyway, `apps/party/src/main/resources/db/migration/`.
 
 **Database user.** The service connects as its own least-privilege role,
 `party`, never as a superuser (a superuser bypasses every grant). The role
-owns the service's schemas (`public`, `identity_mock` §8a), may create
-schemas because its migrations do, and has no grants on the `analytics`
-schema (`004-analytics.md` §7). It is created, with the `analytics` role,
-by the idempotent setup script `infra/postgres/init.sql`, which also hands
-over objects a superuser created in a database migrated before it existed.
+owns the service's schemas (`public`, `identity_mock` §8a) and has no
+grants on the `analytics` schema (`004-analytics.md` §7). It is created,
+with the `analytics` role, by the idempotent setup script
+`infra/postgres/init.sql`, which creates the `analytics` schema first (owned
+by the analytics role, so `party` can never pre-create it, and refuses to
+adopt one it didn't create) and hands over objects a superuser created in a
+database migrated before the script existed. Locally the role also has
+CREATE on the database, because its Flyway migrations create a schema; in
+production, schema creation belongs to a separate migration role, not the
+app role (plan 011).
 
 **No PII columns.** `user_id` is pseudonymous; display names and email come
 from `IdentityPort` at read time.
@@ -489,7 +497,9 @@ caller in `identity_mock.subscriptions` (§8a), which the mock
 with no special path. On the first subscription it emits
 `subscription_started` on topic `subscription.events` (`004-analytics.md`
 §3), as the subscription service would; a repeat changes nothing and emits
-nothing. `ADMIN` → `403 ADMIN_ACCOUNT`.
+nothing. A seeded subscriber gets `200 { "isSubscriber": true }` with no row
+and no event: they didn't start a subscription. `ADMIN` → `403
+ADMIN_ACCOUNT`.
 
 ## 9f. CTA events
 
@@ -498,7 +508,8 @@ nothing. `ADMIN` → `403 ADMIN_ACCOUNT`.
 Emits `cta_shown` or `cta_clicked { surface, clientReported: true }` for the
 caller, with `party_id` when given (`004-analytics.md` §1, §3). Unknown
 `surface` or `action`, or a non-numeric `partyId` → `400
-VALIDATION_FAILED`. The party service only stamps these: their content is
+VALIDATION_FAILED`. `ADMIN` → `403 ADMIN_ACCOUNT` (admins never see a
+subscribe prompt). The party service only stamps these: their content is
 the client's report.
 
 ## 9b. Leave
@@ -572,8 +583,12 @@ Media: Blender open movies and public test HLS streams only.
 
 `HoldoutPort` (holdout arm, `004-analytics.md` §5): the production adapter
 is the salted hash; the mock uses a seeded user's `inHoldout` flag and the
-hash for everyone else. Config: `HOLDOUT_PCT` (10), `HOLDOUT_SALT`,
-`HOLDOUT_ENDS_AT` (2027-03-05).
+hash for everyone else. The hash is SHA-256 over the UTF-8 bytes of
+`HOLDOUT_SALT` immediately followed by the user id; its first 8 bytes, read
+as an unsigned big-endian integer, mod 100. Config: `HOLDOUT_PCT` (10),
+`HOLDOUT_SALT`, `HOLDOUT_ENDS_AT` (2027-03-05). `HOLDOUT_ENDS_AT` is a date,
+meaning the start of that day in Asia/Kolkata (the host-limit calendar), or
+an ISO-8601 instant used as given; assignment stops at that moment.
 
 ## 11. Errors
 
@@ -586,7 +601,7 @@ contract: clients switch on `code`, never on HTTP status or message text.
 | `VALIDATION_FAILED` | 400 | Any: malformed body, missing or out-of-range field |
 | `IDEMPOTENCY_KEY_REQUIRED` | 400 | Create: no `Idempotency-Key` header |
 | `UNAUTHORIZED` | 401 | Any authenticated endpoint: missing, invalid, or expired JWT |
-| `ADMIN_ACCOUNT` | 403 | Create, join: caller has `role = ADMIN` |
+| `ADMIN_ACCOUNT` | 403 | Create, join, mock subscription, CTA events: caller has `role = ADMIN` |
 | `SUBSCRIPTION_REQUIRED` | 403 | Create: caller is not a subscriber. Also a validate `reason` |
 | `INVALID_INVITE` | 403 | Join: token unknown, revoked, or for another party |
 | `KICKED` | 403 | Join, reconnect: the host removed this user from the party (`002` §5) |
