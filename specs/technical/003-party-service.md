@@ -22,6 +22,10 @@ content validation, feedback, and party finalization. Owns Postgres.
   production-shaped; only issuance is mocked
 - **Email is held only by the mock identity adapter**, never by party-service
   tables
+- The identity record also carries `region` (ISO 3166-1 alpha-2) and `age`,
+  used for content region and age checks (§3, §5, §6). Party service reads
+  them through `IdentityPort` at check time and **never stores them**. Mock
+  registration defaults to `region = IN`, `age = 18`
 
 ## 2. Endpoints
 
@@ -35,7 +39,7 @@ content validation, feedback, and party finalization. Owns Postgres.
 ### Authenticated
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/v1/catalog?cursor=` | Party-eligible titles for the lobby picker |
+| `GET` | `/v1/catalog?cursor=` | Party-eligible titles for the lobby picker (§9c) |
 | `POST` | `/v1/parties` | Create (subscriber only) |
 | `POST` | `/v1/parties/{id}/join` | Claim seat, get WS ticket |
 | `POST` | `/v1/parties/{id}/invite/rotate` | Host: revoke and regenerate link |
@@ -48,7 +52,7 @@ content validation, feedback, and party finalization. Owns Postgres.
 | Method | Path | Purpose |
 |---|---|---|
 | `POST` | `/internal/content/validate` | Entitlement + `party_enabled` for SELECT_CONTENT |
-| `POST` | `/internal/parties/{id}/finalize` | Write `left_at`, `watched_ms`, `end_reason` |
+| `POST` | `/internal/parties/{id}/finalize` | Write `left_at`, `watched_ms`, `end_reason`, `peak_participants`; mark `ENDED` (§6a) |
 
 ## 3. Create party
 
@@ -62,7 +66,12 @@ Steps, in order:
 
 1. Validate JWT → `user_id`; `role == ADMIN` → `403 ADMIN_ACCOUNT`
 2. Idempotency: `GET idem:{key}` → if present and `user_id` matches, return
-   stored response. Different user with same key → `422`
+   stored response. Different user with same key → `422 IDEMPOTENCY_KEY_REUSED`.
+   If absent, claim it with an in-flight marker
+   `SET idem:{key} "{user_id}|PENDING" NX EX 30`; losing the `NX` race, or
+   finding the caller's own marker, → `409 IDEMPOTENCY_IN_PROGRESS`. Any
+   error response before step 10 deletes the marker. The 30s TTL means a
+   crashed request can't block the key forever
 3. `EntitlementPort.isSubscriber(user_id)` → false → `403 SUBSCRIPTION_REQUIRED`;
    emit `create_party_blocked`
 4. Rate limit: active hosted parties < 3 **and** parties created today < 10 →
@@ -76,7 +85,7 @@ Steps, in order:
    `state` with `status = READY` if content else `LOBBY`, `seq = 0`,
    `host_user_id`, `capacity`, `duration_ms`; `invite:{token}`;
    empty members
-10. Store response at `idem:{key}` (24h)
+10. Replace the marker with the response at `idem:{key}` (24h)
 11. Kafka `party_created`
 12. `201`:
 
@@ -106,15 +115,23 @@ a party existed.
 `POST /v1/parties/{id}/join`
 
 ```json
-{ "inviteToken": "…", "deviceId": "…", "forceHandoff": false }
+{ "inviteToken": "…", "deviceId": "…", "deviceLabel": "Chrome on Mac",
+  "forceHandoff": false }
 ```
 
+`deviceLabel` is optional, ≤ 40 characters, chosen by the client (e.g. from
+the user agent). It is shown **only to the same user**, in the hand-off
+prompt, and never appears in `Participant` or any broadcast.
+
 1. JWT → `user_id`; `role == ADMIN` → `403 ADMIN_ACCOUNT`
-2. `invite:{token}` resolves to `id` → else `403`
-3. Party status `ENDED` → `410 PARTY_ENDED` (client routes to content page)
+2. `invite:{token}` resolves to `id` → else `403 INVALID_INVITE`
+3. Party status `ENDED` → `410 PARTY_ENDED` (client routes to content page).
+   Status is read from Redis state; if the state key has expired, the
+   Postgres row is authoritative (`finalize` sets `status = ENDED`, §6a)
 4. Region and age checks against the current content, if any
 5. **Atomic seat claim** — `claim_seat.lua` (§5.2)
-6. Insert `participants` row (or update `rejoined_at` if exists)
+6. Insert `participants` row; if it already exists (a rejoin), clear
+   `left_at`
 7. Issue ticket: random 128-bit, `SET wsticket:{t} "{pid}:{uid}:{device}" EX 60`
 8. Kafka `participant_joined { inviteToken, isSubscriber, rejoin }`
 9. `200 { "wsUrl": "wss://…/ws", "ticket": "…" }`
@@ -131,24 +148,33 @@ member = HGET members user_id
 if member exists:
   if member.device == device: return OK (rejoin, same seat)
   if member.status == RECONNECTING: update device; return OK
-  if not forceHandoff: return DEVICE_CONFLICT(member.device_label)
-  set member.device = device, status = HANDOFF_PENDING
-  set state.expected_reconnect for user
-  PUBLISH targeted FORCE_DISCONNECT to old device
+  if not forceHandoff: return DEVICE_CONFLICT(member.label)
+  set member = "{device}|HANDOFF_PENDING|{label}"
+  HSET state expected_reconnect:{user_id} (redis TIME ms + 60000)
+  PUBLISH party:{pid} {target: {userId, deviceId: old device},
+                       message: FORCE_DISCONNECT {reason: HANDOFF}}
   return OK
 if HLEN members >= capacity: return PARTY_FULL
-HSET members user_id "{device}|JOINING"
+HSET members user_id "{device}|JOINING|{label}"
 return OK
 ```
 
-Seats are keyed on `user_id`. Rejoin, hand-off, and seat-hold reconnect never
-change the count.
+Members values are `device_id|status|label` (`000-architecture.md` §6);
+`label` may be empty. Seats are keyed on `user_id`. Rejoin, hand-off, and
+seat-hold reconnect never change the count.
+
+`expected_reconnect:{user_id}` holds a **deadline**, not a flag. Readers treat
+it as absent once the deadline has passed, and realtime deletes it when the
+new device connects. A flag that never cleared would make a later, genuine
+disconnect skip the seat hold or host grace.
+
+Targeted publishes use the channel envelope in `002-realtime-service.md` §4.
 
 | Lua result | HTTP |
 |---|---|
 | `OK` | `200` |
 | `PARTY_FULL` | `409 PARTY_FULL` |
-| `DEVICE_CONFLICT` | `409 DEVICE_CONFLICT { deviceLabel }` — client prompts, retries with `forceHandoff: true` |
+| `DEVICE_CONFLICT` | `409 DEVICE_CONFLICT`, body adds `deviceLabel` (the other device's label, or `null`) — client prompts, retries with `forceHandoff: true` |
 
 ## 6. Content validation (internal)
 
@@ -157,7 +183,29 @@ change the count.
 Re-checks at selection time, since content can be chosen after creation:
 host still subscribed, title exists, VOD, `partyEnabled`, host region and
 age. Returns `{ ok, content: Content }` (shape in `002-realtime-service.md` §1.3)
-or `{ ok: false, reason }`.
+or `{ ok: false, reason }`, where `reason` is a content error code from §11.
+
+On success, also writes `content_id` to the `parties` row (and `status =
+READY` if it was `LOBBY`), so Postgres never keeps a stale title after
+`SELECT_CONTENT` and rehydration (§5.1) restores the current one.
+
+## 6a. Finalize (internal)
+
+`POST /internal/parties/{id}/finalize` → `204`
+
+```json
+{ "reason": "HOST_ENDED", "peakParticipants": 6,
+  "participants": [ { "userId": "u_ravi", "watchedMs": 412000 } ] }
+```
+
+One transaction:
+- `parties`: `status = ENDED`, `ended_at = now()` (if not already set),
+  `end_reason`, `peak_participants`
+- `participants`: `watched_ms` for each listed user; `left_at = now()` where
+  still null
+
+Idempotent: a second call for an ended party changes nothing and returns
+`204`. Unknown party → `404 NOT_FOUND`.
 
 ## 7. Feedback
 
@@ -166,7 +214,10 @@ or `{ ok: false, reason }`.
 - Caller must be a participant of the party
 - Accepted while party is `CONTENT_ENDED` or within 1h of `ENDED`
 - Upsert on `(party_id, user_id)` — retries are idempotent
-- Kafka `feedback_submitted { rating, hasComment }`
+- Kafka `feedback_submitted { rating, comment }` (`004-analytics.md` §3).
+  `comment` is the stored text, trimmed, or `null` if none was given. It is
+  free text addressed to Hotstar, never chat, and analytics stores it
+  detached from its author
 
 ## 8. Postgres schema
 
@@ -252,11 +303,35 @@ Requires adding `peak_participants SMALLINT` to `parties`, written by
 1. Caller is host → `409 HOST_CANNOT_LEAVE` (host ends the party instead)
 2. `release_seat.lua`: `HDEL members user_id`; `ZREM seat:reconnect pid:user_id`
 3. Publish `PRESENCE LEFT` and a targeted `FORCE_DISCONNECT { reason: LEFT }`
-   to any open socket for that user
-4. Set `participants.left_at`; Kafka `participant_left { reason: LEFT }`
+   to any open socket for that user (envelope: `002-realtime-service.md` §4).
+   The party service does not know `muted` or `ready`, so the `LEFT`
+   participant carries `displayName` from `IdentityPort` and defaults for the
+   rest; receivers of `LEFT` use only `participant.userId`
+4. Set `participants.left_at`; Kafka `participant_left { reason: LEFT }`.
+   `watchedMs` is omitted: it lives in Redis and is flushed by realtime
 
-Idempotent: leaving a party you're not in returns `204`. The WebSocket
+Steps 3–4 run only if step 2 removed a member. Idempotent: leaving a party
+you're not in (or an unknown party) returns `204`. The WebSocket
 `LEAVE` message calls the same Lua script.
+
+## 9c. Catalog
+
+`GET /v1/catalog?cursor=`
+
+```json
+{ "items": [
+    { "id": "bbb", "title": "Big Buck Bunny", "durationMs": 634584,
+      "posterUrl": "https://…" } ],
+  "nextCursor": "20" | null }
+```
+
+- Lists only titles the **caller** could select: `type == VOD`,
+  `partyEnabled`, available in the caller's region, and `minAge` ≤ the
+  caller's age (the same rules as §3 step 5)
+- Catalog order, 20 per page. `nextCursor` is opaque to clients; `null` on
+  the last page. A malformed cursor → `400 VALIDATION_FAILED`
+- No `playbackUrl`: in production that is a signed, party-scoped URL, issued
+  only through content selection (§6)
 
 ## 10. Mock adapters
 
@@ -265,14 +340,46 @@ Idempotent: leaving a party you're not in returns `204`. The WebSocket
 | File | Contents |
 |---|---|
 | `catalog.json` | ~8 titles: `id`, `title`, `type`, `durationMs`, `posterUrl`, `playbackUrl`, `partyEnabled`, `minAge`, `regions[]`. At least one `partyEnabled: false` and one `minAge: 18` for negative tests |
-| `users.json` | Seeded users with `isSubscriber` and `role`. At least: one subscriber, one non-subscriber, one `ADMIN`, and users flagged `inHoldout` for the conversion demo |
+| `users.json` | Seeded users with `isSubscriber`, `role`, `region`, and `age`. At least: one subscriber, one non-subscriber, one `ADMIN`, one user under 18, and users flagged `inHoldout` for the conversion demo |
 
 Media: Blender open movies and public test HLS streams only.
 
 ## 11. Errors
 
 All errors: `{ "code": "…", "message": "…" }` with a stable `code` the client
-switches on. Messages are user-presentable.
+switches on. Messages are user-presentable. Codes are part of the API
+contract: clients switch on `code`, never on HTTP status or message text.
+
+| Code | HTTP | Raised by |
+|---|---|---|
+| `VALIDATION_FAILED` | 400 | Any: malformed body, missing or out-of-range field |
+| `IDEMPOTENCY_KEY_REQUIRED` | 400 | Create: no `Idempotency-Key` header |
+| `UNAUTHORIZED` | 401 | Any authenticated endpoint: missing, invalid, or expired JWT |
+| `ADMIN_ACCOUNT` | 403 | Create, join: caller has `role = ADMIN` |
+| `SUBSCRIPTION_REQUIRED` | 403 | Create: caller is not a subscriber. Also a validate `reason` |
+| `INVALID_INVITE` | 403 | Join: token unknown, revoked, or for another party |
+| `NOT_HOST` | 403 | Rotate: caller is not the host |
+| `NOT_PARTICIPANT` | 403 | Feedback: caller never joined the party |
+| `REGION_RESTRICTED` | 422 create, 403 join | Title not available in the caller's region. Also a validate `reason` |
+| `AGE_RESTRICTED` | 422 create, 403 join | Caller below the title's `minAge`. Also a validate `reason` |
+| `NOT_FOUND` | 404 | Preview: unknown or revoked token (generic message). Unknown party on rotate, feedback, validate, finalize |
+| `ACCOUNT_NOT_FOUND` | 404 | Mock login: no account for that email |
+| `ACCOUNT_EXISTS` | 409 | Mock register: email already registered |
+| `IDEMPOTENCY_IN_PROGRESS` | 409 | Create: same key is still being processed |
+| `PARTY_FULL` | 409 | Join |
+| `DEVICE_CONFLICT` | 409 | Join: seat held by another device; body adds `deviceLabel` |
+| `HOST_CANNOT_LEAVE` | 409 | Leave: caller is the host |
+| `FEEDBACK_CLOSED` | 409 | Feedback: party not `CONTENT_ENDED`, and not within 1h of `ENDED` |
+| `PARTY_ENDED` | 410 | Join |
+| `IDEMPOTENCY_KEY_REUSED` | 422 | Create: key already used by another user |
+| `INVALID_CAPACITY` | 422 | Create: capacity outside 2–100 |
+| `CONTENT_NOT_FOUND` | 422 | Create: unknown `contentId`. Also a validate `reason` |
+| `CONTENT_NOT_VOD` | 422 | Create: title is not VOD. Also a validate `reason` |
+| `CONTENT_NOT_PARTY_ENABLED` | 422 | Create: title lacks group-viewing rights. Also a validate `reason` |
+| `HOST_LIMIT` | 429 | Create: 3 active or 10 today (calendar day, Asia/Kolkata) |
+| `RATE_LIMITED` | 429 | Preview: over 30/min for this IP |
+| `UNAVAILABLE` | 503 | Any: Postgres or a required Redis call unreachable; retry |
+| `INTERNAL` | 500 | Any: unexpected failure |
 
 ## 12. Test plan
 

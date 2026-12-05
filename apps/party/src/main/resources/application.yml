@@ -10,3 +10,25 @@ spring:
     password: ${DATABASE_PASSWORD:watchparty}
   flyway:
     locations: classpath:db/migration
+  data:
+    redis:
+      url: ${REDIS_URL:redis://localhost:6379}
+      # Fail fast: a Redis blip must cost a quick 503, not a hung request.
+      timeout: 1s
+      connect-timeout: 1s
+  jackson:
+    default-property-inclusion: always
+  mvc:
+    throw-exception-if-no-handler-found: true
+
+party:
+  # External ports (000-architecture.md §9). Only `mock` exists in this submission.
+  adapters: ${ADAPTERS:mock}
+  mock-data-dir: ${MOCK_DATA_DIR:../../adapters/mock}
+  # Shared with realtime and analytics for verification. Dev default only.
+  jwt-secret: ${JWT_SECRET:dev-only-secret-change-me-0123456789abcdef}
+  worker-id: ${WORKER_ID:0}
+  public-web-url: ${PUBLIC_WEB_URL:http://localhost:5173}
+  ws-url: ${PUBLIC_WS_URL:ws://localhost:8081/ws}
+  kafka:
+    brokers: ${KAFKA_BROKERS:localhost:19092}

@@ -55,7 +55,7 @@ Our entire relationship with video is a `content_id` and an integer position.
 | **Party service** | Create, join, invite, feedback, entitlement checks | Stateless |
 | **Realtime service** | WebSocket connections, commands, chat, fan-out, grace sweeper | Connections only — **no party state held in memory** |
 | **Redis** | Authoritative live party state, members, chat window, pub/sub, timers | Ephemeral, TTL-bound |
-| **Postgres** | Party metadata, participants, feedback, idempotency records | Durable |
+| **Postgres** | Party metadata, participants, feedback | Durable |
 | **Kafka** | Analytics events | Durable, replayable |
 | **Analytics service** | Consumes events, builds aggregates, serves the **admin-only** metrics API | Own `analytics` schema |
 | **Web client** | UI, player, sync engine | — |
@@ -134,6 +134,8 @@ party:{id}:state
   host_absent_since          integer | ""
   grace_deadline             integer | ""
   position_at_host_disconnect integer | ""
+  expected_reconnect:{user_id} integer — hand-off deadline, server epoch ms;
+                               absent once passed (`003-party-service.md` §5.2)
 ```
 
 ### 5.2 Position is an anchor, never a counter
@@ -173,7 +175,7 @@ slot — required for multi-key Lua scripts and for a single ordering point.
 | Key | Type | Purpose | TTL |
 |---|---|---|---|
 | `party:{pid}:state` | hash | Authoritative state (§5.1) | 6h, refreshed |
-| `party:{pid}:members` | hash | `user_id → device_id\|status` | 6h |
+| `party:{pid}:members` | hash | `user_id → device_id\|status\|device_label` (label may be empty; shown only to that user) | 6h |
 | `party:{pid}:chat` | list | Last 1000 messages (JSON) | 6h |
 | `party:{pid}` | pub/sub channel | Fan-out of state, chat, presence | — |
 | `grace:deadlines` | sorted set | `party_id` scored by deadline | — |
@@ -182,12 +184,18 @@ slot — required for multi-key Lua scripts and for a single ordering point.
 | `idle:deadlines` | sorted set | `party_id` scored by idle-close deadline | — |
 | `invite:{token}` | string | → `party_id` | party lifetime |
 | `wsticket:{ticket}` | string | → `pid:user_id:device_id` | 60s, deleted on use |
-| `idem:{key}` | string | Stored create response | 24h |
+| `idem:{key}` | string | `user_id\|PENDING` in-flight marker, then `user_id\|{stored create response}` | 30s marker, 24h response |
+| `ratelimit:invite:{ip}` | counter | Invite preview limit, 30 per 60s window | 60s |
+| `rehydrate:{pid}` | string | Rehydration guard (`003-party-service.md` §5.1) | 5s |
 | `ratelimit:chat:{uid}` | token bucket | Chat rate limit | 10s |
 | `chat:dedup:{pid}:{client_msg_id}` | string | Duplicate send guard | 5m |
 
-Hash-tag note: the four sorted-set timer keys are global and live on
-their own slot; sweepers read them, then act on per-party keys individually.
+Hash-tag note: in party-scoped keys and the channel, `{pid}` is a literal
+hash tag — the party with id 1234 uses `party:{1234}:state` and channel
+`party:{1234}`. In every other key, `{…}` is a placeholder:
+`invite:5v6wgJRKqZFA1IXIQMMTER`, `wsticket:…`, `idem:…`. The four sorted-set
+timer keys are global and live on their own slot; sweepers read them, then
+act on per-party keys individually.
 
 ## 7. Postgres schema (summary)
 
@@ -195,10 +203,9 @@ Full DDL in `003-party-service.md`.
 
 | Table | Holds |
 |---|---|
-| `parties` | id, host_user_id, content_id, capacity, status, invite_token, created_at, ended_at, end_reason |
+| `parties` | id, host_user_id, title, content_id, capacity, status, invite_token, created_at, ended_at, end_reason, peak_participants |
 | `participants` | party_id, user_id, joined_at, left_at, watched_ms, was_subscriber |
 | `feedback` | party_id, user_id, rating, comment — unique `(party_id, user_id)` |
-| `idempotency_keys` | key, user_id, response, created_at |
 
 **No PII.** No email, phone, or name in any table. `user_id` only.
 

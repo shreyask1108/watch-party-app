@@ -61,4 +61,8 @@ describe('users.json', () => {
     expect(users.some((u) => u.role === 'ADMIN')).toBe(true);
     expect(users.some((u) => u.inHoldout)).toBe(true);
   });
+
+  it('has a user under 18 for the age-restriction negative case', () => {
+    expect(users.some((u) => u.role === 'USER' && u.age < 18)).toBe(true);
+  });
 });
