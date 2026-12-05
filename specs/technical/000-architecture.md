@@ -189,7 +189,7 @@ slot — required for multi-key Lua scripts and for a single ordering point.
 | `content:ends` | sorted set | `party_id` scored by projected content end | — |
 | `idle:deadlines` | sorted set | `party_id` scored by idle-close deadline | — |
 | `invite:{token}` | string | → `party_id` | party lifetime |
-| `wsticket:{ticket}` | string | → JSON `{pid, userId, deviceId, displayName}` | 60s, deleted on use |
+| `wsticket:{ticket}` | string | → JSON `{pid, userId, deviceId, displayName}`; issued by join (first) and reconnect (members) | 60s, deleted on use |
 | `idem:{key}` | string | `user_id\|PENDING` in-flight marker, then `user_id\|{stored create response}` | 30s marker, 24h response |
 | `ratelimit:invite:{ip}` | counter | Invite preview limit, 30 per 60s window | 60s |
 | `rehydrate:{pid}` | string | Rehydration guard (`003-party-service.md` §5.1) | 5s |

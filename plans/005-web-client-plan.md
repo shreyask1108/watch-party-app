@@ -43,14 +43,28 @@ Approved by the user at the start of this plan, committed before the code:
   (005 §5.1; 003 §9a)
 - Every `STATE` carries `content: Content | null`, so participants learn a
   newly selected title without reconnecting (002 §1.2, §1.3, §3.5)
-- Resolved within existing specs: `4403` re-joins and goes home only on
-  `410`; own drift instead of spread and a 0 ready count until plan 007;
-  invite tokens kept per party for re-join (005 §8a, §8b, §9)
+- Resolved within existing specs: own drift instead of spread and a 0 ready
+  count until plan 007 (005 §8b)
+
+Approved during PR #5 review:
+- Reconnect never uses the invite: `POST /v1/parties/{id}/reconnect`
+  re-mints a ticket from the session and party id, checked against current
+  membership. Join and reconnect return `title` and `inviteUrl`. The client
+  stores the party id only (003 §5, §5.3; 005 §8a, §9)
+- Invite preview rate limit reads `X-Forwarded-For` only from a configured
+  trusted proxy (003 §4)
+- The live end-of-party toast is third person; Home keeps first person
+  (005 §8.8)
+- Later joiners in the host's list stay a documented gap until plan 007
+  (005 §8b)
 
 Party-service work these require:
 - [x] Register accepts optional `displayName`
 - [x] `createdToday` in `GET /v1/me/parties`
 - [x] Protocol + realtime: `STATE` carries `content`
+- [ ] Reconnect endpoint; join/reconnect return `title`, `inviteUrl`
+- [ ] Trusted-proxy client IP for the preview rate limit
+- [ ] Client: reconnect by party id, no stored invite token; third-person live toast
 
 Found while running the demo in real Chrome and fixed here:
 - `HlsPlayerAdapter` reported the `waiting` event that browsers fire for
