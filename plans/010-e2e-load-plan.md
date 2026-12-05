@@ -1,22 +1,93 @@
 # Plan 010 — E2E and Load Tests
 
-**Status:** Approved
+**Status:** In progress
 **Implements:** `specs/technical/002-realtime-service.md` §12 (E2E),
 `000-architecture.md` §12; product §8 (all ACs)
 **Branch:** `feat/010-e2e-load`
 **Depends on:** 005–009
 
 ## In scope
-- [ ] Playwright with multiple browser contexts against docker-compose stack
-- [ ] Drift sampler helper: reads `video.currentTime` from every context at
+- [x] Playwright with multiple browser contexts against docker-compose stack
+- [x] Drift sampler helper: reads `video.currentTime` from every context at
       the same instant, asserts spread
-- [ ] One E2E test per product AC not already covered by integration tests;
+- [x] One E2E test per product AC not already covered by integration tests;
       an AC → test traceability table in `tests/README.md`
-- [ ] Network throttling via CDP for AC-3
-- [ ] k6 WebSocket script: 10K connections across ~1K parties, steady commands
+- [x] Network throttling via CDP for AC-3
+- [x] k6 WebSocket script: 10K connections across ~1K parties, steady commands
       and chat; report fan-out p99 and memory/connection
-- [ ] CI: E2E on main; **drift assertion failure blocks merge**
+- [x] CI: E2E on main; **drift assertion failure blocks merge**
 
 ## Done when
 Every product acceptance criterion has a green automated test and the
 traceability table has no gaps.
+
+## Decisions made while implementing
+- **Browser:** Google Chrome, not Playwright's bundled Chromium, which can't
+  decode the catalog's H.264/AAC streams. It ships on GitHub's Ubuntu
+  runners, so CI installs nothing
+- **Accounts:** every test registers its own and subscribes them through
+  the mock `POST /v1/me/subscription` (003 §9e): no shared state, no host
+  limits, no invite holdout. The AC-11 guest is a fresh non-subscriber; one
+  the holdout assigns is set aside and another made
+- **Drift measurement (AC-1):** a sample every 500ms for the whole run;
+  every context's `currentTime` carried to one instant at its own playback
+  rate, only while that video is advancing. The samples left out of the
+  500ms limit are those in a command's propagation window (host taps → every
+  context has applied it), and each window must close within 5s. Spelled
+  out in `tests/README.md`
+- **AC-2 "15 minutes into a party":** the party plays for 15 real minutes
+  before the late join, so the joiner derives its position from an anchor
+  15 minutes old
+- **AC-3 stall:** CDP network emulation at 2 KB/s on one participant, then
+  a host seek to a position nobody has buffered; held 20s, then restored
+- **AC-7 expiry** stays with the realtime test's fake time
+  (`TestGraceExpiry`); E2E covers the countdown and the return
+- **Extra E2E rows:** AC-11 with AC-14 (one-minute title, watched to the
+  end) and AC-16 (sign in again, copy the link, rejoin): their UI halves had
+  no test
+- **CI:** E2E runs on pull requests into `main` and pushes to `main`, as
+  three jobs (AC-1; AC-2; the rest), each on its own runner and stack so
+  video decoding never shares CPUs. A failed drift assertion fails its job.
+  Blocking the merge needs those checks marked required on `main`, a
+  repository setting
+- **Load seeding** goes through the party API, not Redis: fresh subscribed
+  hosts, one party each, seats claimed with the invite; every socket takes
+  its ticket from `/reconnect`. Run against a throwaway stack
+
+## Results (local, Apple Silicon, Docker Desktop 8 CPUs / 8 GB)
+| Test | Result |
+|---|---|
+| AC-1 | 1,215 samples over 10 min, 5 contexts: max spread 279ms, p99 59ms, p50 25ms; every command applied everywhere within 2.4s |
+| AC-2 | After 15 min, the late joiner began within 69ms and stayed within it for 30s |
+| AC-3 | Stalled 20s at 10:00.7; resumed past 10:20, within 60ms of the party |
+| AC-4 | 160 deliveries: p50 7ms, p95 16ms, max 25ms |
+| AC-7/AC-8 | Countdown from 5:00; guests advanced with the clock, in sync; the returning host's pause reached everyone in 72ms |
+| AC-11/AC-14, AC-16 | Pass |
+
+### Load (`tests/load/run.sh`, fresh stack, one realtime node)
+1,000 parties × 10 = 10,000 sockets, ramped over 2 min and held 3 min; every
+member chats every 20s, every host plays or pauses every 10s, heartbeats
+every 5s.
+
+| Metric | Result |
+|---|---|
+| Sockets opened / failed / closed early | 10,000 / 0 / 0; server `ERROR`s: 0 |
+| Messages delivered | 1,041,692 chat, 376,150 state |
+| Chat fan-out (send → every other member) | p50 1ms, p95 3ms, **p99 14ms**, max 301ms |
+| Realtime resident memory | 22 MB idle → 778 MB at 10K: **≈ 75 KB per connection** (Go heap in use 492 MB, ≈ 49 KB) |
+
+No target is set for either number (000 §12 asks for them to be reported).
+For scale: 000 §4 sizes a node at 50K+ sockets "in a few GB"; at this rate
+50K sockets is ≈ 3.75 GB, consistent with that.
+
+A second 10K run straight after, on the same stack while it was still
+sweeping the first run's parties, was also clean (0 failed, 0 closed early,
+chat p99 44ms). Its memory figure is meaningless (Go had kept the first
+run's memory), hence "fresh stack" in `tests/README.md`.
+
+One earlier 10K run, on a stack that had been up for hours, never closed its
+sockets: realtime still held all 10,000 connections minutes after k6's end
+time, with no server errors, and k6 was stopped by hand. It did not happen
+again in the two runs above or at 2,000 sockets. Not reproduced, so not
+filed as a defect; worth watching for in plan 011's load run.
+
