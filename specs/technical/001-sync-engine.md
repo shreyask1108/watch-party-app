@@ -177,6 +177,7 @@ send STATUS READY
 ```
 wait until derivePosition(state, serverNow()) ≥ P   // stay paused
 target = derivePosition(state, serverNow())       // recompute, same anchor
+if bufferedAheadMs(target) < SAFE_BUFFER_MS: repeat phase 1   // §10
 player.seek(target)
 if state.status == PLAYING: player.play()
 ```
@@ -186,7 +187,9 @@ The anchor is a formula, so phase 2 costs no server round trip.
 Phase 2 must not seek before the party reaches `P`. If buffering finished
 quickly, the recomputed position is still before `P`, in a region that is
 not buffered; seeking there would stall again. Waiting costs at most
-`STARTUP_ESTIMATE_MS`.
+`STARTUP_ESTIMATE_MS`. Conversely, if buffering outlasted the estimate the
+party may already be past the buffered region; the §10 safe-buffer rule
+then sends positioning back to phase 1 with a fresh `P`.
 
 If `status == PAUSED`: seek to `positionMs`, stay paused. No clock math.
 
@@ -254,6 +257,10 @@ When the local user is host and taps play/pause/seek:
    `commandRejected(clientSeq)`, which clears the pending command and
    re-applies the held state to the player. If neither a newer `STATE` nor
    a rejection arrives within **3000ms**, the engine does the same
+6. An optimistic seek into unbuffered media stalls the host's player. While
+   the command is pending, recovery (§9) is deferred — recovering against
+   the held, pre-command state would yank the host back. It runs once the
+   command is reconciled or reverted
 
 The host's player has no privileged clock.
 
@@ -299,6 +306,8 @@ All unit tests run against `FakeClock` + `FakePlayer`.
 | floor expiry | after 120s a participant's cap returns to 720, not unlimited; host's returns to none |
 | give up | 30s failed recovery sets `struggling` |
 | host optimistic | local applies before broadcast; newer `STATE` reconciles; rejection and 3s timeout revert |
+| host seek stall | a stall from the host's own seek does not yank the player back while the command is pending |
+| re-prefetch | buffering slower than the estimate never resumes into unbuffered media |
 
 Maps to product AC-1, AC-2, AC-3. E2E verification of AC-1 is in
 `002-realtime-service.md` §12.
