@@ -16,6 +16,7 @@ type metrics struct {
 	messagesIn  *prometheus.CounterVec
 	messagesOut *prometheus.CounterVec
 	overflows   prometheus.Counter
+	sweeperLag  *prometheus.GaugeVec
 }
 
 func newMetrics() *metrics {
@@ -33,8 +34,12 @@ func newMetrics() *metrics {
 		overflows: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "realtime_send_queue_overflows_total", Help: "Sockets closed 4408 for a full send queue.",
 		}),
+		sweeperLag: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "realtime_sweeper_lag_seconds",
+			Help: "Now minus the oldest overdue timer at the sweeper's last run; alert at 10s (002 §8).",
+		}, []string{"sweeper"}),
 	}
-	m.registry.MustRegister(m.connections, m.messagesIn, m.messagesOut, m.overflows,
+	m.registry.MustRegister(m.connections, m.messagesIn, m.messagesOut, m.overflows, m.sweeperLag,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }

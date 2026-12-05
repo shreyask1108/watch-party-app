@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/partysvc"
 	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/store"
 	protocol "github.com/shreyask1108/watch-party-app/packages/protocol/go"
 )
@@ -49,8 +52,12 @@ func (n *Node) handle(ctx context.Context, c *conn, data []byte) {
 		n.handleMute(ctx, c, m)
 	case *protocol.KickMessage:
 		n.handleKick(ctx, c, m)
-	default:
-		// HEARTBEAT, STATUS, LEAVE: plan 007.
+	case *protocol.HeartbeatMessage:
+		n.handleHeartbeat(ctx, c, m)
+	case *protocol.StatusMessage:
+		n.handleStatus(ctx, c, m)
+	case *protocol.LeaveMessage:
+		n.handleLeave(ctx, c)
 	}
 }
 
@@ -162,16 +169,17 @@ func (n *Node) handleEndParty(ctx context.Context, c *conn) {
 	pid := c.ticket.Pid
 	n.publish(ctx, pid, ended.Message())
 	n.publish(ctx, pid, protocol.PartyEndedMessage{Type: protocol.TypePartyEnded, Reason: protocol.EndReasonHostEnded})
-	// Frees the host's active-party slot (003 §3 step 4). Watch time arrives with plan 007.
+	// Frees the host's active-party slot (003 §3 step 4) and flushes watch time (004 §4).
 	n.goBackground(func() { n.finalize(pid, protocol.EndReasonHostEnded, ended.PeakParticipants) })
 }
 
 // finalize retries with backoff; the endpoint is idempotent.
 func (n *Node) finalize(pid string, reason protocol.EndReason, peak int64) {
+	watched := n.watched(pid)
 	backoff := 500 * time.Millisecond
 	for attempt := 1; ; attempt++ {
 		ctx, cancel := context.WithTimeout(n.bg, 5*time.Second)
-		err := n.cfg.Party.Finalize(ctx, pid, reason, peak, nil)
+		err := n.cfg.Party.Finalize(ctx, pid, reason, peak, watched)
 		cancel()
 		if err == nil {
 			return
@@ -188,6 +196,24 @@ func (n *Node) finalize(pid string, reason protocol.EndReason, peak int64) {
 			backoff *= 2
 		}
 	}
+}
+
+// watched reads per-user watch time for finalize, sorted by user. On a
+// Redis error it is empty: ending the party matters more than the metric.
+func (n *Node) watched(pid string) []partysvc.Watched {
+	ctx, cancel := context.WithTimeout(n.bg, 5*time.Second)
+	defer cancel()
+	byUser, err := n.store.ReadWatched(ctx, pid)
+	if err != nil {
+		n.log.Warn("watch time read failed", "party", pid, "err", err)
+		return nil
+	}
+	out := make([]partysvc.Watched, 0, len(byUser))
+	for uid, ms := range byUser {
+		out = append(out, partysvc.Watched{UserId: uid, WatchedMs: ms})
+	}
+	slices.SortFunc(out, func(a, b partysvc.Watched) int { return strings.Compare(a.UserId, b.UserId) })
+	return out
 }
 
 // storeFailure turns a script rejection into ERROR, and anything else (Redis

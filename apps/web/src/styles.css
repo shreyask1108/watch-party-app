@@ -125,7 +125,13 @@ input:focus-visible, select:focus-visible, .btn:focus-visible { outline: 2px sol
 .panel-title { font-size: 0.95rem; }
 .people { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 10px; }
 .avatar-chip { display: flex; gap: 10px; align-items: center; }
-.avatar { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; color: #fff; flex: none; }
+.avatar { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; color: #fff; flex: none; position: relative; }
+.presence-dot { position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--surface); }
+.presence-connected { background: var(--good); }
+.presence-buffering { background: var(--warn); }
+.presence-reconnecting { background: var(--muted); }
+.presence-toasts { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; justify-items: center; pointer-events: none; z-index: 5; }
+.presence-toast { background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); font-size: 0.85rem; padding: 6px 12px; border-radius: 999px; }
 .avatar-text { display: grid; }
 .avatar-name { font-weight: 600; display: flex; gap: 6px; align-items: center; }
 .avatar-sub { color: var(--muted); font-size: 0.8rem; }

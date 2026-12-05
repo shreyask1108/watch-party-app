@@ -184,9 +184,12 @@ slot — required for multi-key Lua scripts and for a single ordering point.
 | `party:{pid}:profiles` | hash | `user_id → {displayName, muted, ready}` (JSON). Written by realtime; survives leave so `muted` holds across rejoin | 6h |
 | `party:{pid}:chat` | list | Last 1000 messages (JSON) | 6h |
 | `party:{pid}:kicked` | set | Users the host removed; join and reconnect refuse them (`002` §5) | 6h |
+| `party:{pid}:watched` | hash | `user_id → watched_ms`, accumulated from heartbeats while `PLAYING`; read for finalize (`004-analytics.md` §4). Not in `members`: those values are `device_id\|status\|label` and `HLEN members` is the seat count | 6h |
+| `party:{pid}:heartbeats` | hash | `user_id → ms`: server time of that member's last heartbeat or connect, on any node; the liveness sweeper's re-check reads it (`002` §7.1) | 6h |
 | `party:{pid}` | pub/sub channel | Fan-out of state, chat, presence | — |
 | `grace:deadlines` | sorted set | `party_id` scored by deadline | — |
 | `seat:reconnect` | sorted set | `pid:user_id` scored by seat-release deadline | — |
+| `heartbeats` | sorted set | `pid:user_id` scored by last heartbeat or connect; the liveness sweeper finds stale members from it (`002` §8) | — |
 | `content:ends` | sorted set | `party_id` scored by projected content end | — |
 | `idle:deadlines` | sorted set | `party_id` scored by idle-close deadline | — |
 | `invite:{token}` | string | → `party_id` | party lifetime |
@@ -201,13 +204,13 @@ slot — required for multi-key Lua scripts and for a single ordering point.
 Hash-tag note: in party-scoped keys and the channel, `{pid}` is a literal
 hash tag — the party with id 1234 uses `party:{1234}:state` and channel
 `party:{1234}`. In every other key, `{…}` is a placeholder:
-`invite:5v6wgJRKqZFA1IXIQMMTER`, `wsticket:…`, `idem:…`. The four sorted-set
-timer keys are global and live on their own slot; sweepers read them, then
-act on per-party keys individually.
+`invite:5v6wgJRKqZFA1IXIQMMTER`, `wsticket:…`, `idem:…`. The five global
+sorted sets (four timer keys and `heartbeats`) live on their own slot;
+sweepers read them, then act on per-party keys individually.
 
 **Lua and timer sets.** No Lua script touches both a party key and a global
-timer set (`seat:reconnect`, `grace:deadlines`, `content:ends`,
-`idle:deadlines`): in cluster mode they live on different slots, and a
+sorted set (`seat:reconnect`, `grace:deadlines`, `content:ends`,
+`idle:deadlines`, `heartbeats`): in cluster mode they live on different slots, and a
 script may only touch keys on one slot. Timer-set writes run as separate
 commands around the script: `ZADD` **before** the state change, `ZREM`
 **after** it. A crash between the two leaves at worst a stale timer entry,

@@ -97,6 +97,19 @@ func (h *hub) partyIds() []string {
 	return ids
 }
 
+// all lists every local socket.
+func (h *hub) all() []*conn {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []*conn
+	for _, p := range h.parties {
+		for c := range p.conns {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // count is the number of local sockets.
 func (h *hub) count() int {
 	h.mu.Lock()
@@ -183,14 +196,30 @@ func (h *hub) deliver(pid string, payload []byte, onDeliver func(string, int), o
 	}
 	h.mu.Unlock()
 
-	for _, c := range targets {
-		if head.Type == "FORCE_DISCONNECT" {
-			c.enqueueFinal(env.Message)
-		} else {
-			c.enqueue(env.Message)
+	var reason string
+	if head.Type == "FORCE_DISCONNECT" {
+		var fd struct {
+			Reason string `json:"reason"`
 		}
+		_ = json.Unmarshal(env.Message, &fd)
+		reason = fd.Reason
 	}
-	onDeliver(head.Type, len(targets))
+	delivered := 0
+	for _, c := range targets {
+		if head.Type != "FORCE_DISCONNECT" {
+			c.enqueue(env.Message)
+			delivered++
+			continue
+		}
+		// A new tab's notice to the tab it replaces reaches it too (002 §2).
+		if reason == "HANDOFF" && c.consumeSelfHandoff() {
+			continue
+		}
+		c.markEnding(reason)
+		c.enqueueFinal(env.Message)
+		delivered++
+	}
+	onDeliver(head.Type, delivered)
 }
 
 func (h *hub) close() error { return h.ps.Close() }

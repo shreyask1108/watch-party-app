@@ -6,7 +6,7 @@ import type { SocketLike } from '../../realtime/WsClient';
 import { initialRoom, type RoomState } from '../../store/room';
 import { FakeClock, flushMicrotasks } from '../../sync/clock';
 import { FakePlayer } from '../../sync/__tests__/FakePlayer';
-import { applyPresence, PartySession } from '../PartySession';
+import { applyPresence, HEARTBEAT_INTERVAL_MS, PartySession, PRESENCE_TOAST_MS } from '../PartySession';
 
 class FakeSocket implements SocketLike {
   sent: Record<string, unknown>[] = [];
@@ -244,6 +244,62 @@ describe('PartySession', () => {
     expect(h.room().participants.find((p) => p.userId === 'u_kabir')?.ready).toBe(true);
     s.receive({ type: 'PRESENCE', event: 'LEFT', participant: person('u_kabir', { displayName: '' }) });
     expect(h.room().participants.map((p) => p.userId)).toEqual(['u_asha']);
+  });
+
+  it('someone joining after you is added, with a quiet toast that expires (002 §2 step 9)', async () => {
+    const h = setup();
+    const s = await h.open();
+    s.receive(snapshot(true));
+    s.receive({ type: 'PRESENCE', event: 'JOINED', participant: person('u_ravi', { displayName: 'Ravi' }) });
+    expect(h.room().participants.map((p) => p.userId)).toEqual(['u_asha', 'u_kabir', 'u_ravi']);
+    expect(h.room().presenceToasts.map((t) => t.text)).toEqual(['Ravi joined']);
+    await h.clock.advance(PRESENCE_TOAST_MS);
+    expect(h.room().presenceToasts).toEqual([]);
+  });
+
+  it('no join toast for yourself or for someone returning from RECONNECTING; LEFT names who left', async () => {
+    const h = setup();
+    const s = await h.open();
+    s.receive(snapshot(true));
+    s.receive({ type: 'PRESENCE', event: 'JOINED', participant: person('u_asha') });
+    s.receive({ type: 'PRESENCE', event: 'UPDATED', participant: person('u_kabir', { presence: 'RECONNECTING' }) });
+    s.receive({ type: 'PRESENCE', event: 'JOINED', participant: person('u_kabir') });
+    expect(h.room().presenceToasts).toEqual([]);
+    expect(h.room().participants.find((p) => p.userId === 'u_kabir')?.presence).toBe('CONNECTED');
+    // LEFT carries only a reliable userId (002 §1.3): the name comes from the list.
+    s.receive({ type: 'PRESENCE', event: 'LEFT', participant: person('u_kabir', { displayName: '' }) });
+    expect(h.room().presenceToasts.map((t) => t.text)).toEqual(['u_kabir left']);
+  });
+});
+
+describe('PartySession heartbeats (002 §7.1)', () => {
+  const beats = (s: { sent: Record<string, unknown>[] }) => s.sent.filter((m) => m.type === 'HEARTBEAT');
+
+  it('every 5s: position, PAUSED unless the party is playing, buffer ahead', async () => {
+    const h = setup();
+    const s = await h.open();
+    s.receive(snapshot(false));
+    expect(beats(s)).toHaveLength(0);
+    await h.clock.advance(HEARTBEAT_INTERVAL_MS);
+    expect(beats(s)).toHaveLength(1);
+    const b = beats(s)[0] as { positionMs: number; state: string; bufferAheadMs: number };
+    expect(b.state).toBe('PAUSED');
+    expect(Number.isInteger(b.positionMs) && b.positionMs >= 0).toBe(true);
+    expect(Number.isInteger(b.bufferAheadMs) && b.bufferAheadMs >= 0).toBe(true);
+    await h.clock.advance(HEARTBEAT_INTERVAL_MS);
+    expect(beats(s)).toHaveLength(2);
+  });
+
+  it('PLAYING while the party plays; nothing after stop', async () => {
+    const h = setup();
+    const s = await h.open();
+    s.receive(snapshot(false, { status: 'PLAYING', contentId: 'bbb', durationMs: 600_000, anchorAt: 1_700_000_000_000 }, bbb));
+    await h.clock.advance(HEARTBEAT_INTERVAL_MS);
+    expect(beats(s).at(-1)?.state).toBe('PLAYING');
+    h.session.stop();
+    const sent = beats(s).length;
+    await h.clock.advance(HEARTBEAT_INTERVAL_MS * 3);
+    expect(beats(s)).toHaveLength(sent);
   });
 });
 

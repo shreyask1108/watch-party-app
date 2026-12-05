@@ -106,6 +106,22 @@ describe('status transitions (005 §8.3–8.7)', () => {
     expect(within(people).queryByText('Ready')).toBeNull();
   });
 
+  it('each person has a presence dot; buffering shows amber with words', () => {
+    show(room(false, state('PLAYING'), { participants: [asha, kabir, { ...ravi }, { ...ravi, userId: 'u_mo', displayName: 'Mo', presence: 'RECONNECTING' }] }));
+    const people = screen.getByRole('region', { name: 'People' });
+    const dots = [...people.querySelectorAll('[data-presence]')].map((d) => d.getAttribute('data-presence'));
+    expect(dots).toEqual(['CONNECTED', 'CONNECTED', 'BUFFERING', 'RECONNECTING']);
+    expect(within(people).getByText('Buffering…')).toBeTruthy();
+    expect(within(people).getByText('Reconnecting')).toBeTruthy();
+  });
+
+  it('join and leave toasts sit quietly at the bottom', () => {
+    show(room(true, state('PLAYING'), { presenceToasts: [{ key: 1, text: 'Ravi joined' }, { key: 2, text: 'Kabir left' }] }));
+    const toasts = screen.getByRole('list', { name: 'Arrivals and departures' });
+    expect(toasts.getAttribute('aria-live')).toBe('polite');
+    expect(within(toasts).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Ravi joined', 'Kabir left']);
+  });
+
   it('READY: poster and title, "Play for everyone" with a hint, ready count from Participant.ready', () => {
     const a = show(room(true, state('READY')));
     expect(screen.getByRole('heading', { name: 'Big Buck Bunny' })).toBeTruthy();

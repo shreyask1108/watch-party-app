@@ -246,8 +246,9 @@ func startNode(t *testing.T, tweak ...func(*Config)) *testNode {
 		Events: rec,
 		Auth:   verifier,
 		Log:    slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
-		// Long by default; tests drive rebroadcast directly.
+		// Long by default; tests drive rebroadcast and sweepers directly.
 		RebroadcastInterval: time.Hour,
+		SweepInterval:       time.Hour,
 	}
 	for _, f := range tweak {
 		f(&cfg)
@@ -275,10 +276,19 @@ func (n *testNode) stop() {
 	})
 }
 
-// client is a test WebSocket client.
+// client is a test WebSocket client. Every connect announces itself with
+// PRESENCE JOINED (002 §2 step 9); tests that aren't about presence skip
+// those frames unless they call watchJoins.
 type client struct {
-	t  *testing.T
-	ws *websocket.Conn
+	t     *testing.T
+	ws    *websocket.Conn
+	joins bool
+}
+
+// watchJoins makes read return PRESENCE JOINED frames too.
+func (c *client) watchJoins() *client {
+	c.joins = true
+	return c
 }
 
 func (n *testNode) dial(t *testing.T, ticket string) *client {
@@ -315,15 +325,21 @@ func (c *client) send(msg any) {
 func (c *client) read(timeout time.Duration) (protocol.MessageType, []byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	_, data, err := c.ws.Read(ctx)
-	if err != nil {
-		return "", nil, err
+	for {
+		_, data, err := c.ws.Read(ctx)
+		if err != nil {
+			return "", nil, err
+		}
+		var head struct {
+			Type  protocol.MessageType   `json:"type"`
+			Event protocol.PresenceEvent `json:"event"`
+		}
+		_ = json.Unmarshal(data, &head)
+		if !c.joins && head.Type == protocol.TypePresence && head.Event == protocol.PresenceEventJoined {
+			continue
+		}
+		return head.Type, data, nil
 	}
-	var head struct {
-		Type protocol.MessageType `json:"type"`
-	}
-	_ = json.Unmarshal(data, &head)
-	return head.Type, data, nil
 }
 
 // expect reads the next message, which must be of type want, into out.
