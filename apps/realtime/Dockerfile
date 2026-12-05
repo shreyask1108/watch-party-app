@@ -1,8 +1,11 @@
-FROM golang:1.24-alpine AS build
-WORKDIR /src
-COPY go.mod ./
+# Build context: repository root (the module imports packages/protocol/go via a replace).
+FROM golang:1.26-alpine AS build
+WORKDIR /repo
+COPY packages/protocol/go packages/protocol/go
+COPY apps/realtime/go.mod apps/realtime/go.sum apps/realtime/
+WORKDIR /repo/apps/realtime
 RUN go mod download
-COPY . .
+COPY apps/realtime .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/realtime ./cmd/realtime
 
 FROM alpine:3.22
