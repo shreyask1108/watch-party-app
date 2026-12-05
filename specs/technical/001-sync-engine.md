@@ -165,16 +165,17 @@ long buffering and licence fetch took.
 On loading new content (join or `SELECT_CONTENT`), send `STATUS LOADING`,
 then `player.load(await resolveSource(contentId))`.
 
-**Phase 1 — optimistic:**
+**Phase 1 — prefetch (player paused):**
 ```
-target = derivePosition(state, serverNow()) + STARTUP_ESTIMATE_MS (1500)
-player.seek(target)
-wait until player.bufferedAheadMs(target) ≥ SAFE_BUFFER_MS (3000)
+P = derivePosition(state, serverNow()) + STARTUP_ESTIMATE_MS (1500)
+player.seek(P)
+wait until player.bufferedAheadMs(P) ≥ SAFE_BUFFER_MS (3000)
 send STATUS READY
 ```
 
 **Phase 2 — re-anchor:**
 ```
+wait until derivePosition(state, serverNow()) ≥ P   // stay paused
 target = derivePosition(state, serverNow())       // recompute, same anchor
 player.seek(target)
 if state.status == PLAYING: player.play()
@@ -182,7 +183,15 @@ if state.status == PLAYING: player.play()
 
 The anchor is a formula, so phase 2 costs no server round trip.
 
+Phase 2 must not seek before the party reaches `P`. If buffering finished
+quickly, the recomputed position is still before `P`, in a region that is
+not buffered; seeking there would stall again. Waiting costs at most
+`STARTUP_ESTIMATE_MS`.
+
 If `status == PAUSED`: seek to `positionMs`, stay paused. No clock math.
+
+If a newer `STATE` for the same content arrives during acquisition (e.g.
+the host seeks), positioning restarts from phase 1 without reloading.
 
 ## 9. Buffering recovery
 
@@ -193,10 +202,16 @@ On `onStall`:
 
 On recovery (`onCanPlay`):
 1. `target = derivePosition(state, serverNow())`
-2. **Wait until `bufferedAheadMs(target) ≥ SAFE_BUFFER_MS`** — not merely
-   `canplay`. See §10
-3. `seek(target)`; resume correction loop
-4. Send `STATUS { state: 'PLAYING' }`
+2. If `bufferedAheadMs(target) ≥ SAFE_BUFFER_MS` already (short stall):
+   `seek(target)`, play, go to 4
+3. Otherwise run the §8 two-phase positioning: pause, prefetch-seek to
+   `P = target + STARTUP_ESTIMATE_MS`, wait for `SAFE_BUFFER_MS` at `P`,
+   wait until the derived position reaches `P`, then `seek` and play.
+   A stalled player buffers ahead of where it stalled, not at the party's
+   position, so waiting for buffer at `target` without seeking would never
+   complete after a long stall. The prefetch seek is not a
+   seek-to-resume (§10)
+4. Resume correction loop; send `STATUS { state: 'PLAYING' }`
 
 The participant forfeits whatever played while they were stalled (FR-4).
 
@@ -208,7 +223,7 @@ indefinitely and never watch a frame.
 
 | Guard | Rule |
 |---|---|
-| Safe buffer | Never seek-to-resume until ≥3000ms is buffered at the target |
+| Safe buffer | Never seek-to-resume or play until ≥3000ms is buffered at the target |
 | Quality floor | After **3 stalls in 60s**, apply a floor cap of **480p** for **120s** (see below) |
 | Give up | After **30s** of continuous failed recovery, stop retrying, show "connection struggling", keep chat active. Retry on user action or after 30s |
 
@@ -278,7 +293,8 @@ All unit tests run against `FakeClock` + `FakePlayer`.
 | two-phase join | final position equals derived position at play time, not at snapshot time |
 | paused join | lands on `positionMs`, does not play |
 | buffering recovery | resumes at current party position, not stall position |
-| safe buffer | does not seek until buffer threshold met |
+| safe buffer | does not resume (re-anchor seek or play) until buffer threshold met |
+| re-anchor waits for P | buffering completes in 500ms → no seek lands before `P` (join and recovery) |
 | death spiral | 3 stalls in 60s caps rendition at 480p |
 | floor expiry | after 120s a participant's cap returns to 720, not unlimited; host's returns to none |
 | give up | 30s failed recovery sets `struggling` |
