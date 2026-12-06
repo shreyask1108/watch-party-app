@@ -20,7 +20,7 @@ holds what spans the whole stack:
 
 | Folder | What | Runs |
 |---|---|---|
-| `e2e/` | Playwright, several browser contexts against the docker-compose stack (002 §12) | CI, on pull requests into `main` and pushes to it |
+| `e2e/` | Playwright, several browser contexts against the docker-compose stack (002 §12) | CI, on pull requests into `main` and pushes to it; AC-1 nightly and non-blocking (`e2e-nightly.yml`, plan 010 "Known issues") |
 | `load/` | k6, 10K WebSockets across ~1K parties (000 §12) | By hand, against a throwaway local stack |
 
 ## AC → test traceability

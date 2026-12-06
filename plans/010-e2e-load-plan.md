@@ -15,7 +15,10 @@
 - [x] Network throttling via CDP for AC-3
 - [x] k6 WebSocket script: 10K connections across ~1K parties, steady commands
       and chat; report fan-out p99 and memory/connection
-- [x] CI: E2E on main; **drift assertion failure blocks merge**
+- [x] CI: E2E on main; **drift assertion failure blocks merge**. *Changed
+      at close (approved):* AC-1 runs nightly and doesn't block merges
+      while the known issue below is open; the other E2E tests run on every
+      pull request into `main`
 
 ## Done when
 Every product acceptance criterion has a green automated test and the
@@ -106,7 +109,7 @@ traceability table has no gaps.
 ## Results (local, Apple Silicon, Docker Desktop 8 CPUs / 8 GB)
 | Test | Result |
 |---|---|
-| AC-1 | 1,215 samples over 10 min, 5 contexts: max spread 279ms, p99 59ms, p50 25ms; every command applied everywhere within 2.4s |
+| AC-1 | Three back-to-back runs on AC power, untraced, at `5924376`: **2 pass, 1 fail** (see Known issues). Max spread outside windows 348 / 451 / 426ms; first play settled in 278–311ms; clock offsets ≤6ms |
 | AC-2 | After 15 min, the late joiner began within 69ms and stayed within it for 30s |
 | AC-3 | Stalled 20s at 10:00.7; resumed past 10:20, within 60ms of the party |
 | AC-4 | 160 deliveries: p50 7ms, p95 16ms, max 25ms |
@@ -139,6 +142,31 @@ sockets: realtime still held all 10,000 connections minutes after k6's end
 time, with no server errors, and k6 was stopped by hand. It did not happen
 again in the two runs above or at 2,000 sockets. Not reproduced, so not
 filed as a defect; worth watching for in plan 011's load run.
+
+## Known issues
+- **Guest seek stall (issue #11; AC-1 parked as a nightly job).** In run 3
+  of the three-run AC-1 check, during the seek to 20:00, engine 1 (the
+  first guest) sat at the seek target, 1,200,004ms, for 2.0s after the
+  host's tap. It wasn't paused, and it had applied the seek's STATE (seq 4).
+  Its drift reached −2012ms, 12ms past 001 §9 rule 2's 2000ms limit, and
+  the window took 4.26s to settle. The clock check passed (largest offsets
+  1, 1, 0, 3, 2ms), so per 002 §12 this is a real failure.
+
+  | Run | Clock check | Result | Max spread outside windows | Seeks settled after | Rule 2 hits |
+  |---|---|---|---|---|---|
+  | 1 | passed (≤6ms) | Pass | 348ms | 2.26s, 2.02s | 0 |
+  | 2 | passed (≤1ms) | Pass | 451ms | 2.26s, 2.77s | 0 |
+  | 3 | passed (≤3ms) | **Fail** | 426ms | **4.26s**, 2.05s | 1 |
+
+  The likely cause is unconfirmed: a guest's player taking about 2s to
+  start at a position nobody had buffered (001 §6 has no prefetch for a
+  remote seek; titles come from a public CDN). **Open diagnostic:** add
+  `readyState`, buffered ranges and the target segment's fetch time to each
+  rule 2 record, and rerun until the stall recurs. A fix, such as §8
+  two-phase positioning for remote seeks, needs a 001 change and its own
+  plan. Until then, AC-1 runs nightly (`.github/workflows/e2e-nightly.yml`),
+  reports drift in the job summary, and doesn't block merges. AC-2 to AC-16
+  run on every pull request into `main`
 
 ## Follow-ups
 - **Faster post-seek catch-up (001 §7/§9).** Participants could land closer
