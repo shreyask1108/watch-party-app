@@ -81,6 +81,28 @@ traceability table has no gaps.
   150ms rule applies per engine in steady state. 002 §12 says how the test
   measures them. AC-1's 500ms threshold is unchanged
 
+- **AC-1 first play and clock check (approved).** A run failed at the first
+  play from READY: 6.8s against the 5s limit. A per-context trace every
+  100ms found the app itself is fast:
+  - At READY every context is at `readyState 4`, with 9.5–10s buffered from
+    0 and a frame decoded.
+  - The host's `play()` runs when the tap lands, and the guests' 5–35ms
+    later.
+  - Frames follow within 20–800ms.
+
+  The delay was Playwright's tracing, which slowed both the tap (1.3–2.0s)
+  and the samples that close the window (first-play windows of up to 9.3s
+  traced, under 1s untraced). The failed run's numbers also fit a server
+  clock about 1.7s behind the test's, after the Mac had slept; that was not
+  verified. Changes:
+  - windows start at the tap as the page records it;
+  - AC-1 runs untraced;
+  - every sample checks each engine's clock-sync offset, and a run beyond
+    ±50ms stops as "measurement invalid" (002 §12).
+
+  Runs before this change were on battery or traced, and are discarded as
+  evidence
+
 ## Results (local, Apple Silicon, Docker Desktop 8 CPUs / 8 GB)
 | Test | Result |
 |---|---|

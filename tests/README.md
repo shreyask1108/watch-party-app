@@ -118,14 +118,30 @@ The windows:
 - **Seek:** from the host's tap until it has settled: every context playing
   from the new position, with the spread ≤500ms, held for 1s. At most 10s.
 
+Each window starts when the host's tap lands on the page: a capture-phase
+`pointerup` or `click` listener timestamps it there, not when the test began
+the tap. Every reading is timestamped inside the page as it is read.
+
+Each engine's clock-sync offset is read from the Debug overlay on every
+sample. If any offset is beyond ±50ms, or the overlay doesn't show it, the
+run stops as **measurement invalid**: the test's clock no longer stands in
+for the server's. A run that passes this check and still fails is a real
+failure.
+
+AC-1 runs without a Playwright trace. Tracing slows every call to the
+browser while five videos start, which delays the samples that close a
+window: first-play windows of up to 9.3s, against under 1s untraced. The
+other tests keep a trace on failure.
+
 A window that doesn't close in time fails the test. The report attachment
-records:
+`drift.json` is attached to every run, invalid ones included, and records:
 
 - every window, with its length and largest spread;
 - every rule 2 hit, with the seqs involved;
 - the steady-state excursions closest to their bound;
 - every sample over 300ms, with the command before it;
-- the cross-check.
+- the cross-check;
+- each engine's largest clock offset.
 
 `E2E_CPU_THROTTLE=4` slows each participant's CPU fourfold, which reproduces
 a loaded CI runner on a fast machine.
