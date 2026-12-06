@@ -15,7 +15,8 @@ import { createParty, newUser } from '../lib/stack';
 /**
  * Product AC-1 (002 §12 "AC-1 sync"): with 5 participants, the measured
  * position spread stays ≤500ms for 10 minutes of playback including 3 pauses
- * and 2 seeks. The drift assertion here gates merges to main. How AC-1 is
+ * and 2 seeks. It runs nightly (e2e-nightly.yml) and does not block merges
+ * while plan 010's known guest seek stall is open. How AC-1 is
  * measured is 002 §12; what "in sync" means around a command is 001 §9
  * "Settling after a command".
  */

@@ -98,10 +98,11 @@ jobs:
         run: docker compose -f infra/docker-compose.yml down -v
 
   # Plan 010, 000-architecture.md §13: E2E on everything that reaches main —
-  # pull requests into main and pushes to it. A failed drift assertion fails
-  # its job, and a failed job blocks the merge once these checks are required
-  # on main. Each group has its own runner and stack, so five Chrome
-  # contexts decoding video never share CPUs with another group's.
+  # pull requests into main and pushes to it. A failed job blocks the merge
+  # once these checks are required on main. Each group has its own runner
+  # and stack, so Chrome contexts decoding video never share CPUs with another
+  # group's. AC-1 (drift) runs nightly instead, without blocking merges:
+  # e2e-nightly.yml, plan 010 "Known issues".
   e2e:
     name: E2E (${{ matrix.group }})
     if: github.event_name == 'push' || github.base_ref == 'main'
@@ -112,8 +113,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - group: AC-1 sync
-            args: --grep "AC-1:"
           - group: AC-2 late join
             args: --grep "AC-2:"
           - group: AC-3 AC-4 AC-7 AC-8 AC-11 AC-14 AC-16

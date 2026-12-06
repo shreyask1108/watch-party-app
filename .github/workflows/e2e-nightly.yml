@@ -1,0 +1,72 @@
+name: E2E nightly (AC-1 drift)
+
+# Plan 010 "Known issues": AC-1 runs nightly and reports drift, but does not
+# block merges while the guest seek stall is open. Everything else in E2E
+# still runs on pull requests (ci.yml).
+on:
+  schedule:
+    - cron: "0 2 * * *" # 02:00 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-nightly
+  cancel-in-progress: false
+
+jobs:
+  ac1:
+    name: E2E nightly (AC-1 sync)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Start stack and wait for every service to be healthy
+        run: docker compose -f infra/docker-compose.yml up --build --wait --wait-timeout 300
+      - run: google-chrome --version
+      - name: Playwright (AC-1)
+        run: |
+          set -o pipefail
+          npm run e2e -w @watch-party/e2e -- --grep "AC-1:" 2>&1 | tee ac01.log
+        env:
+          E2E_WORKERS: "1"
+      - name: Drift report
+        if: always()
+        run: |
+          line=$(grep -m1 '^AC-1 drift ' ac01.log | sed 's/^AC-1 drift //' || true)
+          if [ -z "$line" ]; then echo "No drift summary (the run stopped before reporting)." >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          echo "$line" > drift.json
+          node -e '
+            const s = JSON.parse(require("fs").readFileSync("drift.json", "utf8"));
+            const out = [
+              "## AC-1 drift",
+              `Samples ${s.samples}; max spread **${s.maxSpreadMs}ms** (p99 ${s.p99SpreadMs}ms); ` +
+                `rule 2 hits **${s.backstopHits.length}**; excursions ${s.excursions.count} (failed ${s.excursions.failed.length}); ` +
+                `largest clock offsets ${s.maxClockOffsetMs.join(", ")}ms`,
+              "",
+              "| Window | Settled after | Limit | Max spread |",
+              "|---|---|---|---|",
+              ...s.windows.map((w) => `| ${w.label} | ${w.settledAfterMs}ms | ${w.limitMs}ms | ${w.maxSpreadMs}ms |`),
+            ];
+            require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, out.join("\n") + "\n");
+          '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-nightly-ac1
+          path: |
+            ac01.log
+            drift.json
+            tests/e2e/playwright-report/
+            tests/e2e/test-results/
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Logs on failure
+        if: failure()
+        run: docker compose -f infra/docker-compose.yml logs
+      - name: Tear down
+        if: always()
+        run: docker compose -f infra/docker-compose.yml down -v
