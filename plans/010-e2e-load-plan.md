@@ -1,6 +1,8 @@
 # Plan 010 — E2E and Load Tests
 
-**Status:** In progress
+**Status:** Done, with one known issue: the guest seek stall (#11, "Known
+issues" below). AC-1 runs nightly and does not block merges until #11 is
+closed.
 **Implements:** `specs/technical/002-realtime-service.md` §12 (E2E),
 `000-architecture.md` §12; product §8 (all ACs)
 **Branch:** `feat/010-e2e-load`
