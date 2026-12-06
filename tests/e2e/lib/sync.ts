@@ -29,6 +29,12 @@ export const SETTLE_LIMIT_MS = 10_000;
 export const SETTLE_HOLD_MS = 1000;
 /** 002 §12: the sampling period. */
 export const SAMPLE_INTERVAL_MS = 250;
+/**
+ * 002 §12: the largest clock-sync offset (server clock minus this machine's)
+ * any engine may report before the test's clock no longer stands in for the
+ * server's.
+ */
+export const CLOCK_OFFSET_LIMIT_MS = 50;
 
 // ---------------------------------------------------------------------------
 // Party state, captured from the contexts' WebSockets
@@ -181,11 +187,13 @@ export interface SyncReading extends Reading {
   engineDriftMs: number | null;
   /** The last `seq` the page applied, from the overlay: diagnostics only. */
   engineSeq: number | null;
+  /** The engine's clock-sync offset (001 §4: server minus this page's clock), from the overlay. */
+  engineOffsetMs: number | null;
 }
 
 /**
- * drift.ts `read`, plus the debug overlay's drift and seq (null while the
- * overlay is closed), in one evaluation.
+ * drift.ts `read`, plus the debug overlay's drift, offset and seq (null while
+ * the overlay is closed), in one evaluation.
  */
 export async function readWithOverlay(page: Page): Promise<SyncReading> {
   const { overlay, ...reading } = await page.locator('video.video').evaluate((v: HTMLVideoElement) => ({
@@ -201,7 +209,12 @@ export async function readWithOverlay(page: Page): Promise<SyncReading> {
     const m = re.exec(text ?? '');
     return m ? Number(m[1]) : null;
   };
-  return { ...reading, engineDriftMs: num(overlay[1], /^(-?\d+) ms$/), engineSeq: num(overlay[3], /^(\d+)$/) };
+  return {
+    ...reading,
+    engineDriftMs: num(overlay[1], /^(-?\d+) ms$/),
+    engineOffsetMs: num(overlay[2], /^(-?\d+) ms$/),
+    engineSeq: num(overlay[3], /^(\d+)$/),
+  };
 }
 
 export interface EngineSample {
@@ -233,6 +246,56 @@ export function toSample(readings: SyncReading[], state: PartyState | null): Syn
     }),
     stateSeq: state?.seq ?? null,
   };
+}
+
+/** The run can't be judged: the test's clock doesn't stand in for the server's (002 §12). */
+export class MeasurementInvalid extends Error {
+  override name = 'MeasurementInvalid';
+}
+
+/**
+ * 002 §12: every engine's clock-sync offset is within 50ms, so the test's
+ * clock stands in for the server's. Returns why not, or null. An offset the
+ * overlay doesn't show can't be checked, so it fails too. Pure.
+ */
+export function clockProblem(s: SyncSample): string | null {
+  for (const [i, e] of s.engines.entries()) {
+    const offset = e.reading.engineOffsetMs;
+    if (offset === null) return `engine ${i} shows no clock offset`;
+    if (Math.abs(offset) > CLOCK_OFFSET_LIMIT_MS) {
+      return `engine ${i}'s clock offset is ${offset}ms, beyond ${CLOCK_OFFSET_LIMIT_MS}ms`;
+    }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Host taps
+
+type TapWindow = typeof window & { __wpTapAt?: number | null; __wpTapArmed?: boolean };
+
+/**
+ * Starts listening for the host's next tap: the first `pointerup` or `click`
+ * on the page, in the capture phase. A button acts on `click` and the seek
+ * bar on release (`pointerup`).
+ */
+async function armTap(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const w = window as TapWindow;
+    w.__wpTapAt = null;
+    if (w.__wpTapArmed) return;
+    w.__wpTapArmed = true;
+    const mark = () => {
+      if (w.__wpTapAt === null) w.__wpTapAt = performance.timeOrigin + performance.now();
+    };
+    document.addEventListener('pointerup', mark, { capture: true });
+    document.addEventListener('click', mark, { capture: true });
+  });
+}
+
+/** When the armed tap landed (wall-clock ms), or null if none did. */
+async function tapAt(page: Page): Promise<number | null> {
+  return page.evaluate(() => (window as TapWindow).__wpTapAt ?? null);
 }
 
 // ---------------------------------------------------------------------------
@@ -341,18 +404,31 @@ export class SyncRecorder {
   private readonly engines: SteadyState[];
   /** |test drift − engine driftMs| for steady engines while playing: the cross-check. */
   private readonly crossCheck: number[] = [];
+  /** Largest |clock offset| each engine reported. */
+  private readonly maxOffsetMs: number[];
 
+  /** `host` is the page whose taps start command windows. */
   constructor(
     private readonly pages: Page[],
     private readonly states: PartyStates,
+    private readonly host: Page,
     private readonly intervalMs = SAMPLE_INTERVAL_MS,
   ) {
     this.engines = pages.map((_, i) => new SteadyState(i));
+    this.maxOffsetMs = pages.map(() => 0);
   }
 
+  /** One sample; throws `MeasurementInvalid` if the clock check fails (002 §12). */
   private async sample(): Promise<SyncSample> {
     const readings = await Promise.all(this.pages.map(readWithOverlay));
-    return toSample(readings, this.states.latest);
+    const s = toSample(readings, this.states.latest);
+    s.engines.forEach((e, i) => {
+      const offset = Math.abs(e.reading.engineOffsetMs ?? 0);
+      this.maxOffsetMs[i] = Math.max(this.maxOffsetMs[i] ?? 0, offset);
+    });
+    const problem = clockProblem(s);
+    if (problem) throw new MeasurementInvalid(`measurement invalid: ${problem} (${this.after(s.at)})`);
+    return s;
   }
 
   private backstop(s: SyncSample, inWindow: boolean): void {
@@ -395,17 +471,21 @@ export class SyncRecorder {
 
   /**
    * Runs a host command and samples until it has settled, or twice its limit
-   * has passed (the caller's assertion then fails). Open excursions are
-   * judged at the tap; every engine is then under rule 2 until the window
-   * closes and it next enters the dead zone.
+   * has passed (the caller's assertion then fails). The window starts when
+   * the host's tap lands on the page, not when the test began the tap.
+   * Open excursions are judged at the tap; every engine is then under rule 2
+   * until the window closes and it next enters the dead zone.
    */
   async command(label: string, run: () => Promise<void>, settles: Settles, limitMs: number): Promise<Window> {
-    const startedAt = Date.now();
+    const seqAtStart = this.states.latest?.seq ?? null;
+    await armTap(this.host);
+    await run();
+    const startedAt = await tapAt(this.host);
+    if (startedAt === null) throw new Error(`"${label}": no tap landed on the host page`);
     for (const e of this.engines) e.close(startedAt, 'command');
-    const w: Window = { label, startedAt, settledAfterMs: 0, limitMs, maxSpreadMs: 0, seqAtStart: this.states.latest?.seq ?? null };
+    const w: Window = { label, startedAt, settledAfterMs: 0, limitMs, maxSpreadMs: 0, seqAtStart };
     this.windows.push(w);
     const settled = settles();
-    await run();
     for (;;) {
       const tick = Date.now();
       const s = await this.sample();
@@ -450,6 +530,8 @@ export class SyncRecorder {
       samples: spreads.length,
       // Samples with no party state to derive drift from: rules 2 and 3 would pass vacuously.
       samplesWithoutState: this.samples.filter((x) => x.stateSeq === null).length,
+      // 002 §12 clock check: the largest |offset| each engine reported (limit 50ms).
+      maxClockOffsetMs: this.maxOffsetMs,
       maxSpreadMs: Math.round(spreads.at(-1) ?? 0),
       p50SpreadMs: Math.round(pct(spreads, 0.5)),
       p99SpreadMs: Math.round(pct(spreads, 0.99)),

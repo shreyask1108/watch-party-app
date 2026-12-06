@@ -19,6 +19,11 @@ import { createParty, newUser } from '../lib/stack';
  * measured is 002 §12; what "in sync" means around a command is 001 §9
  * "Settling after a command".
  */
+// Playwright's trace recording slows every call to the browser while five
+// videos start, which delays the samples that close a command window. AC-1
+// measures timing, so it runs untraced; drift.json is attached to every run.
+test.use({ trace: 'off' });
+
 const MIN = 60_000;
 const PAUSE_MS = 10_000;
 
@@ -40,7 +45,7 @@ test('AC-1: five participants stay within 500ms through 10 minutes, 3 pauses and
     // The debug overlay shows each engine's own driftMs: a cross-check only (002 §12).
     for (const m of members) await m.page.getByRole('button', { name: 'Debug' }).click();
 
-    const rec = new SyncRecorder(members.map((m) => m.page), states);
+    const rec = new SyncRecorder(members.map((m) => m.page), states, hostPage);
     const play = () => rec.command('play', () => hostPlay(hostPage), playApplied, APPLY_LIMIT_MS);
     const pause = async () => {
       await rec.command('pause', () => hostPause(hostPage), pauseApplied, APPLY_LIMIT_MS);
@@ -50,24 +55,34 @@ test('AC-1: five participants stay within 500ms through 10 minutes, 3 pauses and
     const seek = (ms: number) =>
       rec.command(`seek ${ms / MIN}:00`, () => hostSeek(hostPage, ms), seekSettled(ms), SETTLE_LIMIT_MS);
 
-    // 10:30 of wall time; 10:00 of it playing.
-    await play();
-    await rec.watch(1.25 * MIN);
-    await pause();
-    await rec.watch(1.25 * MIN);
-    await seek(20 * MIN);
-    await rec.watch(1.5 * MIN);
-    await pause();
-    await rec.watch(1.25 * MIN);
-    await seek(5 * MIN);
-    await rec.watch(1.5 * MIN);
-    await pause();
-    await rec.watch(3.25 * MIN);
-    rec.finish();
-
-    const summary = rec.summary();
-    await info.attach('drift.json', { body: JSON.stringify(summary, null, 2), contentType: 'application/json' });
-    console.log('AC-1 drift', JSON.stringify(summary));
+    // The summary is attached however the run ends, including a run stopped
+    // as "measurement invalid" by the clock check (002 §12).
+    const report = async () => {
+      const summary = rec.summary();
+      await info.attach('drift.json', { body: JSON.stringify(summary, null, 2), contentType: 'application/json' });
+      console.log('AC-1 drift', JSON.stringify(summary));
+      return summary;
+    };
+    try {
+      // 10:30 of wall time; 10:00 of it playing.
+      await play();
+      await rec.watch(1.25 * MIN);
+      await pause();
+      await rec.watch(1.25 * MIN);
+      await seek(20 * MIN);
+      await rec.watch(1.5 * MIN);
+      await pause();
+      await rec.watch(1.25 * MIN);
+      await seek(5 * MIN);
+      await rec.watch(1.5 * MIN);
+      await pause();
+      await rec.watch(3.25 * MIN);
+      rec.finish();
+    } catch (e) {
+      await report();
+      throw e;
+    }
+    const summary = await report();
 
     expect(summary.windows.map((w) => w.label)).toEqual([
       'play', 'pause', 'play', 'seek 20:00', 'pause', 'play', 'seek 5:00', 'pause', 'play',

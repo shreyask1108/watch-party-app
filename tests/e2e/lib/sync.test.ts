@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Reading } from './drift';
 import {
+  clockProblem,
   crossingAt,
   derivePosition,
   excursionBoundMs,
@@ -168,7 +169,7 @@ describe('SteadyState (001 §9 rule 3, one engine)', () => {
 
 describe('when a command has settled (001 §9 rule 1)', () => {
   const sample = (readings: Reading[]): SyncSample =>
-    toSample(readings.map((r) => ({ ...r, engineDriftMs: null, engineSeq: null })), null);
+    toSample(readings.map((r) => ({ ...r, engineDriftMs: null, engineSeq: null, engineOffsetMs: 0 })), null);
 
   it('pause: every player paused', () => {
     const settled = pauseApplied();
@@ -221,7 +222,7 @@ describe('when a command has settled (001 §9 rule 1)', () => {
 });
 
 describe('toSample (each engine\'s drift, computed by the test)', () => {
-  const reading = (at: number, positionMs: number) => ({ ...playing(at, positionMs), engineDriftMs: 7, engineSeq: 3 });
+  const reading = (at: number, positionMs: number) => ({ ...playing(at, positionMs), engineDriftMs: 7, engineSeq: 3, engineOffsetMs: 0 });
   const state: PartyState = { status: 'PLAYING', durationMs: 1_800_000, positionMs: 60_000, anchorAt: 1_000_000, seq: 3 };
 
   it('is each carried position minus the derived position at the same instant', () => {
@@ -236,5 +237,23 @@ describe('toSample (each engine\'s drift, computed by the test)', () => {
     const s = toSample([reading(0, 1000)], null);
     expect(s.engines[0]?.driftMs).toBeNull();
     expect(s.engines[0]?.reading.engineDriftMs).toBe(7);
+  });
+});
+
+describe('clockProblem (002 §12: the test clock stands in for the server clock)', () => {
+  const at = (...offsets: (number | null)[]) =>
+    toSample(offsets.map((o) => ({ ...playing(0, 1000), engineDriftMs: null, engineSeq: null, engineOffsetMs: o })), null);
+
+  it('passes offsets up to 50ms either way', () => {
+    expect(clockProblem(at(0, 3, -50, 50))).toBeNull();
+  });
+
+  it('fails an offset beyond 50ms, naming the engine', () => {
+    expect(clockProblem(at(0, 51))).toBe("engine 1's clock offset is 51ms, beyond 50ms");
+    expect(clockProblem(at(-1700, 0))).toBe("engine 0's clock offset is -1700ms, beyond 50ms");
+  });
+
+  it('fails an offset the overlay does not show: it cannot be checked', () => {
+    expect(clockProblem(at(0, null))).toBe('engine 1 shows no clock offset');
   });
 });
