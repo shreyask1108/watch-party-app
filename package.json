@@ -4,13 +4,15 @@
   "workspaces": [
     "apps/web",
     "packages/protocol",
-    "adapters/mock"
+    "adapters/mock",
+    "tests/e2e"
   ],
   "scripts": {
     "lint": "npm run lint --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "build": "npm run build --workspaces --if-present"
+    "build": "npm run build --workspaces --if-present",
+    "e2e": "npm run e2e -w @watch-party/e2e"
   },
   "engines": {
     "node": ">=22.22"

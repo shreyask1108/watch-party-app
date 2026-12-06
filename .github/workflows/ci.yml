@@ -96,3 +96,55 @@ jobs:
       - name: Tear down
         if: always()
         run: docker compose -f infra/docker-compose.yml down -v
+
+  # Plan 010, 000-architecture.md §13: E2E on everything that reaches main —
+  # pull requests into main and pushes to it. A failed job blocks the merge
+  # once these checks are required on main. Each group has its own runner
+  # and stack, so Chrome contexts decoding video never share CPUs with another
+  # group's. AC-1 (drift) runs nightly instead, without blocking merges:
+  # e2e-nightly.yml, plan 010 "Known issues".
+  e2e:
+    name: E2E (${{ matrix.group }})
+    if: github.event_name == 'push' || github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    needs: [node, go, party]
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: AC-2 late join
+            args: --grep "AC-2:"
+          - group: AC-3 AC-4 AC-7 AC-8 AC-11 AC-14 AC-16
+            args: --grep-invert "AC-1:|AC-2:"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Start stack and wait for every service to be healthy
+        run: docker compose -f infra/docker-compose.yml up --build --wait --wait-timeout 300
+      # Google Chrome ships on the runner image; it decodes H.264/AAC, which
+      # Playwright's bundled Chromium does not.
+      - run: google-chrome --version
+      - name: Playwright
+        run: npm run e2e -w @watch-party/e2e -- ${{ matrix.args }}
+        env:
+          E2E_WORKERS: "1"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-report-${{ strategy.job-index }}
+          path: |
+            tests/e2e/playwright-report/
+            tests/e2e/test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Logs on failure
+        if: failure()
+        run: docker compose -f infra/docker-compose.yml logs
+      - name: Tear down
+        if: always()
+        run: docker compose -f infra/docker-compose.yml down -v

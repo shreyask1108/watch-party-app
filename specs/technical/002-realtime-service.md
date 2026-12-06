@@ -530,8 +530,51 @@ overflows, sweeper lag, reported drift p50/p99 (from heartbeats).
 ### E2E (Playwright, `tests/e2e/`)
 | Test | Asserts |
 |---|---|
-| AC-1 sync | 5 contexts, 10 min with 3 pauses + 2 seeks, sampled spread ≤500ms |
+| AC-1 sync | 5 contexts, 10 min with 3 pauses + 2 seeks, sampled spread ≤500ms (measurement below) |
 | AC-2 late join | 5th context joins at 15:00; within 500ms |
 | AC-3 buffering | throttle one context to stall 20s; resumes at party position |
 | AC-4 chat latency | send → visible in all contexts, p95 ≤500ms |
 | AC-7/AC-8 host absence | close host; countdown shown; video keeps advancing; reopen → controls back |
+
+**How AC-1 is measured.** Every 250ms the test reads each context's player
+position, with the time it read it, and carries every reading to one
+instant. At that instant it computes:
+- **Spread:** the largest position minus the smallest.
+- **Each engine's drift:** its position minus the party's derived position
+  at the same instant (`001-sync-engine.md` §5: `positionMs`, plus time
+  since `anchorAt` while playing). The party state is the latest `STATE`
+  (highest `seq`) received by any context, captured from the contexts'
+  WebSockets.
+
+The test's clock stands in for the server clock. That is exact in CI, where
+the services and Chrome share one machine's clock. On Docker Desktop for Mac
+the services run in a VM whose clock is synced to the host. The engines' own
+clock-sync offsets measure 0–3ms there, which is the error this carries.
+Each engine's own `driftMs` (`001` §13) is recorded as a cross-check only,
+so any larger skew shows; nothing is asserted on it. Each engine's
+clock-sync offset (`001` §4) is recorded on every sample. If any exceeds
+50ms, the test's clock no longer stands in for the server's, and the run
+stops as "measurement invalid" instead of passing or failing.
+
+Outside command windows, the spread is at most 500ms, and every engine in
+steady state follows `001` §9 rule 3. A steady-state **excursion** runs from
+the moment an engine's |drift| crosses above 150ms to the moment it crosses
+back below. Each crossing time is interpolated linearly between the two
+samples either side of it, and is not rounded to a sample boundary. For
+readings `d₁` at `t₁` and `d₂` at `t₂` on either side of 150ms, the crossing
+is at `t₁ + (t₂ − t₁)·(d₁ − 150)/(d₁ − d₂)`. `d₁` and `d₂` are |drift|
+values, not signed drift, for both the start and the end of an excursion.
+The excursion's duration is checked against `1000 + 20·e` ms, with no
+widening in the test, where `e` is the largest excess over 150ms sampled
+during the excursion. If the next command starts while an excursion is
+still open, the excursion is judged at that moment: it fails if its bound
+has already passed, and otherwise rule 2 takes over.
+
+Command windows:
+- **Pause and play:** until every context has applied it, at most 5s.
+- **Seek:** until it has settled (`001` §9 rule 1), at most 10s.
+
+Throughout every window, every engine's |drift| stays within 2000ms
+(rule 2). This holds for pause windows too: the test derives each engine's
+drift itself, and a paused party's derived position is `positionMs`. A
+window that doesn't close in time fails the test.

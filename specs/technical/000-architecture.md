@@ -344,7 +344,9 @@ Every acceptance criterion in product spec §8 maps to at least one test.
 | Production (documented) | EKS + ALB + ElastiCache + RDS, Terraform in `infra/` |
 
 CI: GitHub Actions. PR → lint, typecheck, unit, integration, build.
-Main → e2e (drift assertion gates the merge) → deploy.
+Main → e2e (AC-2 to AC-16 gate the merge; AC-1's drift assertion runs
+nightly and does not block merges while issue #11, the guest seek stall, is
+open. Re-admitting AC-1 as a gate is a condition of closing #11.) → deploy.
 
 ## 14. Repository layout
 

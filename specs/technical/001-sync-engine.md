@@ -218,6 +218,36 @@ On recovery (`onCanPlay`):
 
 The participant forfeits whatever played while they were stalled (FR-4).
 
+### Settling after a command
+
+A command moves every participant at once, and each lands slightly off the
+new position. A seek's start-up takes longer on a slow device, so
+participants usually land behind the party, by up to several hundred ms
+(843ms observed at 4× CPU slowdown). §7 closes that at ±5%. Three rules
+define "in sync" around a command. The AC-1 E2E test (`002` §12) asserts
+them.
+
+1. **Settled.** A seek has settled once every participant is playing from
+   the new position and the spread between participants is at most 500ms,
+   held for 1s. It settles within 10s of the seek. A pause or play has
+   settled once every participant has applied it, within 5s.
+2. **Backstop.** Until a command settles, every engine's |drift| (§7:
+   player position minus the derived position, on the server clock) stays
+   within 2000ms. So a room cannot settle together but far from the party.
+   Beyond 2000ms, §7 hard-seeks anyway.
+3. **Steady state, per engine.** Once an engine's |drift| is inside the
+   150ms dead zone after a command, the correction loop keeps it there. If
+   |drift| leaves the dead zone, let `e` be the excess over 150ms
+   (`e = |drift| − 150`). The loop's next pass (within 1000ms) starts the
+   ±5% nudge, which closes `e` in `e / 0.05`. So the engine is back inside
+   within `1000 + 20·e` ms. While an engine is still closing its landing
+   error (150ms ≤ |drift| < 2000ms), rule 2's bound applies to it instead.
+   Each engine enters steady state on its own; none waits for the slowest
+   participant.
+
+Product AC-1's 500ms limit is unchanged; these rules define when and how it
+is measured.
+
 ## 10. Death-spiral protection
 
 Seeking forward lands in a region that may not be buffered, causing another
