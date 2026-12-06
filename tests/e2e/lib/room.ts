@@ -37,10 +37,13 @@ export async function joinParty(
   user: User,
   inviteToken: string,
   deviceId?: string,
+  /** Runs on the new page before it loads, e.g. to watch its WebSocket. */
+  beforeEnter?: (page: Page) => void,
 ): Promise<Member> {
   const context = await signIn(browser, user, deviceId);
   const page = await context.newPage();
   await throttleCpu(page);
+  beforeEnter?.(page);
   await enterRoom(page, inviteToken);
   return { user, context, page };
 }
