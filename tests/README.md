@@ -34,7 +34,7 @@ whose UI halves had no test.
 
 | AC | Criterion (short) | Tests |
 |---|---|---|
-| AC-1 | 5 participants, spread ≤500ms over 10 min with 3 pauses and 2 seeks | **E2E** `e2e/specs/ac01-sync.spec.ts:21` |
+| AC-1 | 5 participants, spread ≤500ms over 10 min with 3 pauses and 2 seeks | **E2E** `e2e/specs/ac01-sync.spec.ts:25` |
 | AC-2 | Joining 15 min in begins within 500ms | **E2E** `e2e/specs/ac02-late-join.spec.ts:14`; unit `apps/web/src/sync/__tests__/SyncEngine.join.test.ts:29` |
 | AC-3 | A 20s stall rejoins at the party position | **E2E** `e2e/specs/ac03-buffering.spec.ts:16`; unit `apps/web/src/sync/__tests__/SyncEngine.recovery.test.ts:33` |
 | AC-4 | Chat visible to all within 500ms at p95 | **E2E** `e2e/specs/ac04-chat-latency.spec.ts:17` |
@@ -88,12 +88,49 @@ largest position minus the smallest at that instant. "Playing" always means
 the position moving at playback speed: media flags can claim a video plays
 while it stands still, and a seek moves the position without playing.
 
-AC-1 samples every 500ms for the whole run. The only samples not held to
-500ms are those inside a command's **propagation window**: from the host's
-tap until every context has applied it (all paused within 500ms of each
-other, or all advancing from the new position). Each window must close
-within 5s — a context that never applies a command fails the test either
-way. The windows and their largest spread are attached to the report.
+AC-1 (`e2e/lib/sync.ts`) measures what 002 §12 specifies, against the rules
+in 001 §9 "Settling after a command". Every 250ms it carries each context's
+position to one instant, as above, and computes there:
+
+- **Spread:** the largest position minus the smallest.
+- **Each engine's drift:** its position minus the party's derived position
+  (001 §5), from the latest `STATE` (highest `seq`) any context received,
+  captured from the contexts' WebSockets. The test's clock stands in for the
+  server's. Each engine's own `driftMs`, read from the room's Debug
+  overlay, is recorded as a cross-check only.
+
+Outside command windows, the spread must stay ≤500ms. An engine is
+*converging* after each command until its first sample inside the 150ms dead
+zone, and from then on it is in *steady state*. Two rules apply to the
+engines:
+
+- **Rule 2:** a converging engine, and every engine inside a window, stays
+  within 2000ms.
+- **Rule 3:** a steady-state engine that leaves the dead zone is back inside
+  within `1000 + 20·e` ms, where `e` is its largest sampled excess over
+  150ms. Both crossings are interpolated linearly between samples, using
+  |drift| values.
+
+The windows:
+
+- **Pause and play:** from the host's tap until every context has applied
+  it. At most 5s.
+- **Seek:** from the host's tap until it has settled: every context playing
+  from the new position, with the spread ≤500ms, held for 1s. At most 10s.
+
+A window that doesn't close in time fails the test. The report attachment
+records:
+
+- every window, with its length and largest spread;
+- every rule 2 hit, with the seqs involved;
+- the steady-state excursions closest to their bound;
+- every sample over 300ms, with the command before it;
+- the cross-check.
+
+`E2E_CPU_THROTTLE=4` slows each participant's CPU fourfold, which reproduces
+a loaded CI runner on a fast machine.
+
+AC-2, AC-3 and AC-7/AC-8 use the plain spread sampler in `e2e/lib/drift.ts`.
 
 ### What the E2E tests take as given
 

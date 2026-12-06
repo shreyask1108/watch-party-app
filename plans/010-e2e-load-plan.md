@@ -29,12 +29,15 @@ traceability table has no gaps.
   the mock `POST /v1/me/subscription` (003 §9e): no shared state, no host
   limits, no invite holdout. The AC-11 guest is a fresh non-subscriber; one
   the holdout assigns is set aside and another made
-- **Drift measurement (AC-1):** a sample every 500ms for the whole run;
-  every context's `currentTime` carried to one instant at its own playback
-  rate, only while that video is advancing. The samples left out of the
-  500ms limit are those in a command's propagation window (host taps → every
-  context has applied it), and each window must close within 5s. Spelled
-  out in `tests/README.md`
+- **Drift measurement (AC-1): 002 §12, against 001 §9 "Settling after a
+  command".** A sample every 250ms. Each engine's drift is computed by the
+  test from captured `STATE`, and the engines' own `driftMs` is a
+  cross-check only. Outside windows, the spread is ≤500ms and every engine
+  in steady state returns to the dead zone within `1000 + 20·e` ms
+  (interpolated crossings). Every window and every converging engine stays
+  within 2000ms. A pause or play settles when applied (≤5s), and a seek
+  when every context plays from the target with the spread ≤500ms held for
+  1s (≤10s). Spelled out in `tests/README.md`
 - **AC-2 "15 minutes into a party":** the party plays for 15 real minutes
   before the late join, so the joiner derives its position from an anchor
   15 minutes old
@@ -61,6 +64,22 @@ traceability table has no gaps.
   `progressing()` now requires movement between half and double the clock
   rate, and AC-2, AC-3 and every "is it playing" wait use it. Recovery was
   traced every 100ms to confirm the engine itself was right throughout
+
+- **AC-1 after a seek (approved: spec change to 001 §9 and 002 §12).** CI
+  ran AC-1 three times: 279ms, 629ms (fail), 325ms. At 4× CPU slowdown it
+  failed locally at 607ms. Clock offsets were 0–3ms, and every engine saw
+  its own error. The cause is 001 §7's design on a slow client:
+  - Start-up after a seek lands participants a few hundred ms behind
+    (843ms observed).
+  - The ±150ms dead zone lets two of them sit 300ms apart.
+  - Errors under 2s close at ±5%.
+
+  So the spread passed 500ms for a few seconds after "seek 20:00". A first
+  settle rule waited for every engine's drift to fall inside 150ms. At 4×
+  that took 12–20s, beyond the 10s limit. 001 §9 now defines three rules:
+  a seek settles on spread, a 2000ms backstop applies until then, and the
+  150ms rule applies per engine in steady state. 002 §12 says how the test
+  measures them. AC-1's 500ms threshold is unchanged
 
 ## Results (local, Apple Silicon, Docker Desktop 8 CPUs / 8 GB)
 | Test | Result |
@@ -98,4 +117,10 @@ sockets: realtime still held all 10,000 connections minutes after k6's end
 time, with no server errors, and k6 was stopped by hand. It did not happen
 again in the two runs above or at 2,000 sockets. Not reproduced, so not
 filed as a defect; worth watching for in plan 011's load run.
+
+## Follow-ups
+- **Faster post-seek catch-up (001 §7/§9).** Participants could land closer
+  after a seek, for example with a stronger catch-up rate for the first
+  seconds after a re-anchor, which would shorten the settle window. That
+  needs a 001 spec change and its own plan
 
