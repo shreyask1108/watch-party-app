@@ -551,7 +551,10 @@ the services and Chrome share one machine's clock. On Docker Desktop for Mac
 the services run in a VM whose clock is synced to the host. The engines' own
 clock-sync offsets measure 0–3ms there, which is the error this carries.
 Each engine's own `driftMs` (`001` §13) is recorded as a cross-check only,
-so any larger skew shows; nothing is asserted on it.
+so any larger skew shows; nothing is asserted on it. Each engine's
+clock-sync offset (`001` §4) is recorded on every sample. If any exceeds
+50ms, the test's clock no longer stands in for the server's, and the run
+stops as "measurement invalid" instead of passing or failing.
 
 Outside command windows, the spread is at most 500ms, and every engine in
 steady state follows `001` §9 rule 3. A steady-state **excursion** runs from
