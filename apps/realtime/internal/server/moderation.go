@@ -39,6 +39,12 @@ func (n *Node) handleChat(ctx context.Context, c *conn, m *protocol.ChatSendMess
 		n.reject(c, protocol.ErrorInvalidCommand, "Message couldn't be sent.", nil)
 		return
 	}
+	// 0. Fast path: this socket was told the party ended. chat.lua re-checks,
+	// for a message that beats PARTY_ENDED to this node (plan 012).
+	if c.endingReason() == endingPartyEnded {
+		n.reject(c, protocol.ErrorPartyEnded, "This party has ended.", &ref)
+		return
+	}
 	pid, uid := c.ticket.Pid, c.ticket.UserId
 	// 1.
 	profile, _, err := n.store.ReadProfile(ctx, pid, uid)
@@ -83,6 +89,9 @@ func (n *Node) handleChat(ctx context.Context, c *conn, m *protocol.ChatSendMess
 	switch {
 	case errors.Is(err, store.ErrDuplicate):
 		return // the original was delivered; drop silently
+	case errors.Is(err, store.ErrPartyEnded):
+		n.reject(c, protocol.ErrorPartyEnded, "This party has ended.", &ref)
+		return
 	case errors.Is(err, store.ErrMuted):
 		n.reject(c, protocol.ErrorMuted, "You're muted in this party", &ref)
 		return
@@ -104,6 +113,12 @@ func (n *Node) chatUnavailable(c *conn, err error, ref string) {
 
 // handleReaction is 002 §6: validate, limit, batch.
 func (n *Node) handleReaction(c *conn, m *protocol.ReactionMessage) {
+	// Once this socket has been told the party ended, no reaction is batched,
+	// so no REACTIONS frame or reactions event follows the end (plan 012).
+	if c.endingReason() == endingPartyEnded {
+		n.reject(c, protocol.ErrorPartyEnded, "This party has ended.", nil)
+		return
+	}
 	if !validReaction(m.Reaction) {
 		n.reject(c, protocol.ErrorInvalidCommand, "Unknown reaction.", nil)
 		return

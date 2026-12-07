@@ -41,5 +41,6 @@ Do not create a plan here until the technical spec it's based on is marked
 | 009 | Feedback, CTA, analytics | 003, 008 | `feat/009-feedback-analytics` |
 | 010 | E2E and load tests | 005–009 | `feat/010-e2e-load` |
 | 011 | Deploy | 010 | `feat/011-deploy` |
+| 012 | Ended-party guard | 006, 008 | `fix/012-ended-party-guard` |
 
 002 and 003 are independent and can be built in either order.

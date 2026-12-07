@@ -85,6 +85,9 @@ var (
 	ErrNoTicket       = errors.New("ticket missing or used")
 	ErrNotMember      = errors.New("not a member")
 	ErrDeviceMismatch = errors.New("seat held by another device")
+	// ErrPartyEnded: the party's status is ENDED. Nothing was written, so
+	// the 1h expiry end_party.lua set stays final (002 §9 step 5).
+	ErrPartyEnded = errors.New("party ended")
 )
 
 // Store wraps a Redis client. UniversalClient so cluster mode works unchanged.
@@ -147,6 +150,8 @@ func (s *Store) Connect(ctx context.Context, t Ticket, now int64) (previous, hos
 	case "OK":
 	case "NO_STATE", "NOT_MEMBER":
 		return "", "", ErrNotMember
+	case "ENDED":
+		return "", "", ErrPartyEnded
 	case "DEVICE_MISMATCH":
 		return "", "", ErrDeviceMismatch
 	default:
@@ -250,7 +255,7 @@ func (s *Store) AppendChat(ctx context.Context, pid string, m protocol.ChatMessa
 		return err
 	}
 	res, err := chatScript.Run(ctx, s.rdb,
-		[]string{profilesKey(pid), dedupKey(pid, m.ClientMsgId), chatKey(pid), membersKey(pid)},
+		[]string{profilesKey(pid), dedupKey(pid, m.ClientMsgId), chatKey(pid), membersKey(pid), stateKey(pid)},
 		m.UserId, string(msg), string(envelope), Channel(pid), int64(PartyTTL.Seconds()), ChatCap).Text()
 	if err != nil {
 		return err
@@ -258,6 +263,8 @@ func (s *Store) AppendChat(ctx context.Context, pid string, m protocol.ChatMessa
 	switch res {
 	case "OK":
 		return nil
+	case "PARTY_ENDED":
+		return ErrPartyEnded
 	case "NOT_MEMBER":
 		return ErrNotMember
 	case "MUTED":

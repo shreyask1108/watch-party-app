@@ -5,13 +5,17 @@
 -- KEYS[4] party:{pid}:heartbeats
 -- ARGV[1] user_id  ARGV[2] device_id  ARGV[3] display name  ARGV[4] TTL seconds
 -- ARGV[5] now (server epoch ms)
--- Returns {'OK', previous status, host_user_id} | {'NO_STATE'} | {'NOT_MEMBER'} | {'DEVICE_MISMATCH'}.
+-- Returns {'OK', previous status, host_user_id} | {'NO_STATE'} | {'ENDED'} |
+-- {'NOT_MEMBER'} | {'DEVICE_MISMATCH'}.
 -- A previous CONNECTED or BUFFERING means another tab on this device may still
 -- be open; the caller replaces it (002 §2).
 local state, members, profiles = KEYS[1], KEYS[2], KEYS[3]
 local uid, device = ARGV[1], ARGV[2]
 
 if redis.call('EXISTS', state) == 0 then return {'NO_STATE'} end
+-- An ended party takes no connect and no write: the 1h expiry end_party.lua
+-- set stays final (plan 012, 002 §2 step 4, §9 step 5).
+if redis.call('HGET', state, 'status') == 'ENDED' then return {'ENDED'} end
 local current = redis.call('HGET', members, uid)
 if not current then return {'NOT_MEMBER'} end
 local d, previous, label = string.match(current, '^([^|]*)|([^|]*)|?(.*)$')

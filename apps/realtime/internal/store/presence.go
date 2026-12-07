@@ -59,7 +59,8 @@ func (s *Store) Heartbeat(ctx context.Context, pid, uid, device string, creditMs
 	res, err := heartbeatScript.Run(ctx, s.rdb,
 		[]string{stateKey(pid), membersKey(pid), profilesKey(pid), watchedKey(pid), heartbeatsKey(pid)},
 		uid, device, creditMs, int64(PartyTTL.Seconds()), now).StringSlice()
-	if err != nil || res[0] == "NOT_MEMBER" {
+	// An ended party: nothing was written, and nothing is written here either.
+	if err != nil || res[0] == "NOT_MEMBER" || res[0] == "ENDED" {
 		return nil, err
 	}
 	// Outside the script: the timer sets live on another slot (000 §6).

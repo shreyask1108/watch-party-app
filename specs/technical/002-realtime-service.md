@@ -137,7 +137,9 @@ stack trace. Clients switch on `code`; `message` is only for display.
 1. Client connects: `wss://…/ws?ticket={ticket}`
 2. Node `GETDEL wsticket:{ticket}` — single-use. Missing → close `4401`
 3. Decode the JSON `{pid, userId, deviceId, displayName}`
-4. Check `party:{pid}:members[user_id]`:
+4. Check the party and `party:{pid}:members[user_id]`:
+   - party status `ENDED` → close `4403`, as for a missing party state.
+     Nothing is written
    - absent → close `4403` (didn't go through join)
    - present with different `device_id` → close `4409` (hand-off not confirmed)
 5. In one Lua script on party keys: set member status `CONNECTED`; write the
@@ -262,6 +264,8 @@ The party service publishes on this channel for hand-off and leave
 Every chat `ERROR` carries `ref = clientMsgId`, so the client can mark that
 pending message failed.
 
+0. Party status `ENDED` → `ERROR PARTY_ENDED`, including during the 10s
+   close window (§9)
 1. Muted → `ERROR MUTED`
 2. Rate limit: token bucket, 5 per 10s per user (`ratelimit:chat:{uid}`, a
    separate command: it is not a party key)
@@ -272,7 +276,7 @@ pending message failed.
 7. `PUBLISH`
 8. Kafka: `chat_sent { pid, userId, ts }` — **metadata only, never text**
 
-Steps 1 (re-checked), 4, 6 and 7 run in one Lua script. `{pid}` in the dedup
+Steps 0 and 1 (re-checked), 4, 6 and 7 run in one Lua script. `{pid}` in the dedup
 key is the literal party hash tag, so the script touches one slot, and the
 list order is exactly the publish order. `clientMsgId` is 1–64 characters;
 empty text after trimming → `ERROR INVALID_COMMAND`.
@@ -327,6 +331,7 @@ reconnect refuse that user for the party's lifetime.
 - Per-user limit: 10/s
 - Each published window also goes to Kafka as `reactions { counts }`, with
   no user (`004-analytics.md` §3)
+- Once the party is `ENDED`, `REACTION` → `ERROR PARTY_ENDED`
 
 ## 7. Presence and host absence
 
@@ -340,6 +345,7 @@ reconnect refuse that user for the party's lifetime.
   position at the node's server time
 - A socket whose `STATUS` leaves `BUFFERING` emits `buffering { durationMs }`
   for that stall, measured on the node
+- Once the party is `ENDED`, a heartbeat writes nothing
 
 **Across nodes.** The two rules above run on the node holding the socket, so
 they never fire if that node dies outright: its members would stay
@@ -465,7 +471,9 @@ and:
    doesn't have (`003-party-service.md` §6a). Realtime passes the end reason
    through to finalize
 5. Leave Redis keys to TTL (shortened to 1h: state, members, profiles,
-   watched, heartbeats, chat, kicked)
+   watched, heartbeats, chat, kicked). Nothing extends these TTLs: once
+   `ENDED`, connect, chat and reactions are refused and heartbeats write
+   nothing (§2, §5, §6, §7.1)
 
 Reasons: `HOST_ENDED` (host), `HOST_TIMEOUT` (grace sweeper), `IDLE` and
 `ABANDONED` (idle sweeper).
