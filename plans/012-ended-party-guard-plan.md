@@ -1,8 +1,8 @@
 # Plan 012 — Ended-party guard
 
-**Status:** Draft
-**Implements:** `specs/technical/002-realtime-service.md` §2, §5, §6, §9
-step 5; prepares product spec §10 (display-name retention)
+**Status:** In progress (approved with heartbeats added to scope)
+**Implements:** `specs/technical/002-realtime-service.md` §2, §5, §6, §7.1,
+§9 step 5; prepares product spec §10 (display-name retention)
 **Branch:** `fix/012-ended-party-guard`
 **Depends on:** 006, 008
 
@@ -32,6 +32,7 @@ is ended:
 | WebSocket connect | Close `4403`: the same code as a missing party state (002 §2, 000 §8a). No `SNAPSHOT`, no `PRESENCE JOINED`. The client follows its existing `4403` path: reconnect returns `410 PARTY_ENDED` and it routes home (005 §8a, §9) | None: no member status, profile, heartbeat or `expected_reconnect` write, and no `ZREM seat:reconnect` or `ZADD heartbeats` |
 | `CHAT` | `ERROR PARTY_ENDED`, `ref = clientMsgId`, message "This party has ended." (the sentence realtime already uses for this code) | None: no dedup key, no list push, no publish, no `chat_sent` event |
 | `REACTION` | `ERROR PARTY_ENDED`, message "This party has ended." | Not added to the node's batch, so no `REACTIONS` frame and no `reactions` event |
+| `HEARTBEAT` | None sent: heartbeats are fire-and-forget, so it is dropped silently | None: no heartbeat, watch-time or member write, and no `ZREM seat:reconnect` or `ZADD heartbeats` |
 
 **Chat during the 10-second close window is refused.** The window exists
 to deliver `PARTY_ENDED` and let open sockets close cleanly. Feedback goes
@@ -49,6 +50,9 @@ the end should not produce a `REACTIONS` frame or a `reactions` event.
   the same script as the write, so it serializes with `end_party.lua`.
   Whichever runs second sees the other's result, and nothing written after
   the end can reset the expiry
+- **Heartbeats: in Lua too.** `heartbeat.lua` checks status before its
+  first write, so `party:{pid}:heartbeats` keeps the 1-hour expiry
+  `end_party.lua` set
 - **Chat and reactions: a fast path on the socket.** When a node delivers
   `PARTY_ENDED` it already marks the socket (`server/hub.go:215`,
   `endingPartyEnded`). Chat and reactions sent on a marked socket are
@@ -75,6 +79,9 @@ the end should not produce a `REACTIONS` frame or a `reactions` event.
       `endingPartyEnded`
 - [ ] `handleReaction`: refuse with `ERROR PARTY_ENDED` if the socket is
       marked `endingPartyEnded`, before validation and the rate limit
+- [ ] `heartbeat.lua`: before any write, missing state or
+      `status = ENDED` → return `{'ENDED'}`. The Go caller does nothing
+      more for it: no reply, no `ZREM`/`ZADD`, no `drift_sample`
 - [ ] `end_party.lua`: **no behaviour change.** It already sets `EndedTTL`
       on all seven party keys it is given (state, members, profiles,
       watched, heartbeats, chat, kicked). Update its header comment to say
@@ -87,7 +94,6 @@ the end should not produce a `REACTIONS` frame or a `reactions` event.
 
 - Deleting profiles or chat at the end instead of letting them expire
 - Party service changes: join and reconnect already refuse `ENDED`
-- `heartbeat.lua`: see open question 1
 
 ## Tests
 
@@ -100,7 +106,8 @@ Each one fails on today's `main` and passes after the fix.
 | `TestChatRefusedAfterEnd` (`chat_test.go`) | Two members connected; end the party; in the 10s window, send `CHAT` | `ERROR PARTY_ENDED` with `ref = clientMsgId`; chat list length unchanged; chat TTL ≤ `EndedTTL`; the other member gets no `CHAT`; no `chat_sent` event | The message is stored, broadcast and counted, and the list is set to 6h |
 | `TestChatScriptRefusesEndedParty` (`chat_test.go`) | End the party, then call the store's `AppendChat` directly, as a node that hasn't delivered `PARTY_ENDED` yet would | `ErrPartyEnded`; list and TTL unchanged | `chat.lua` has no status check |
 | `TestReactionRefusedAfterEnd` (`chat_test.go`) | End the party; in the 10s window, send `REACTION` | `ERROR PARTY_ENDED`; no `REACTIONS` frame within one window; no `reactions` event | The reaction is batched and published |
-| `TestEndedPartyKeysExpireWithinAnHour` (`lifecycle_test.go`) | End a party with chat and members; then attempt a chat, a reaction and a late connect | TTL of every party key (state, members, profiles, watched, heartbeats, chat, kicked) is > 0 and ≤ `EndedTTL` | Chat and connect reset chat and profiles to 6h |
+| `TestHeartbeatAfterEndKeepsExpiry` (`lifecycle_test.go`) | Member connected; end the party; in the 10s window, send `HEARTBEAT` | `party:{pid}:heartbeats` TTL ≤ `EndedTTL` and its value for the member unchanged | `heartbeat.lua:18` resets the key to 6h |
+| `TestEndedPartyKeysExpireWithinAnHour` (`lifecycle_test.go`) | End a party with chat and members; then attempt a chat, a reaction, a heartbeat and a late connect | TTL of every party key (state, members, profiles, watched, heartbeats, chat, kicked) is > 0 and ≤ `EndedTTL` | Chat, heartbeat and connect reset their keys to 6h |
 
 Existing tests that must still pass unchanged: `TestEndedSocketsCloseAfterLinger`,
 `TestChatFromASocketWithoutASeatIsClosed`, `TestConnectRequiresTheSeatAndItsDevice`,
@@ -118,8 +125,10 @@ behaviour rules in `002-realtime-service.md`:
   steps becomes: "Steps 0 and 1 (re-checked), 4, 6 and 7 run in one Lua
   script."
 - §6: "Once the party is `ENDED`, `REACTION` → `ERROR PARTY_ENDED`."
+- §7.1: "Once the party is `ENDED`, a heartbeat writes nothing."
 - §9 step 5, appended: "Nothing extends these TTLs: once `ENDED`, connect,
-  chat and reactions are refused (§2, §5, §6)."
+  chat and reactions are refused and heartbeats write nothing (§2, §5,
+  §6, §7.1)."
 
 **Once this plan's PR is merged**, product spec §10, replacing "Watch Party
 stores **no PII**. Personal data stays in the identity service; all records
@@ -143,20 +152,15 @@ same one-hour limit.
 - Adding a key to `chat.lua` changes its signature. It has one caller,
   `Store.AppendChat`
 
-## Open questions
+## Decisions
 
-1. **`heartbeat.lua` after the end.** Heartbeats keep arriving during the
-   10s window, and `heartbeat.lua:18` resets `party:{pid}:heartbeats` to
-   6h. That key holds user ids and times, no display names, so it doesn't
-   affect product §10. It does break 002 §9 step 5 ("TTLs shortened to
-   1h"). Recommendation: add it to this plan as a silent no-op (a
-   heartbeat on an `ENDED` party writes nothing and returns no error,
-   since heartbeats are fire-and-forget), plus a row in
-   `TestEndedPartyKeysExpireWithinAnHour`. Needs your approval to add to
-   scope
+1. **`heartbeat.lua` after the end** (approved in review of PR #16). It
+   reset `party:{pid}:heartbeats` to 6h during the 10s window, breaking
+   002 §9 step 5. Now in scope: a heartbeat on an ended party writes
+   nothing and gets no reply
 
 ## Done when
 
-All five tests above pass, the full realtime suite passes, CI is green,
+All six tests above pass, the full realtime suite passes, CI is green,
 and 002 §2, §5, §6 and §9 carry the new rules. After merge, the product
 §10 sentence above is proposed in its own PR.
