@@ -9,16 +9,18 @@ import java.util.Optional;
  * LOBBY, READY, and ENDED; PLAYING and the rest live in Redis.
  */
 record LiveView(String status, String contentId) {
+  static final String ENDED = "ENDED";
+
   static LiveView of(PartyRow row, LiveParty live) {
     if (row.isEnded()) {
-      return new LiveView("ENDED", row.contentId());
+      return new LiveView(ENDED, row.contentId());
     }
     return fromState(row, live.state(row.id()));
   }
 
   static LiveView fromState(PartyRow row, Optional<Map<String, String>> state) {
     if (row.isEnded()) {
-      return new LiveView("ENDED", row.contentId());
+      return new LiveView(ENDED, row.contentId());
     }
     return state
         .map(
@@ -31,6 +33,6 @@ record LiveView(String status, String contentId) {
   }
 
   boolean isEnded() {
-    return "ENDED".equals(status);
+    return ENDED.equals(status);
   }
 }

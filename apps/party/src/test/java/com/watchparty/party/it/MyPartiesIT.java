@@ -49,6 +49,58 @@ class MyPartiesIT extends IntegrationTest {
     assertThat(r.body().toString()).doesNotContain(Long.toString(ravis.id()));
   }
 
+  /**
+   * §9a: realtime announces an end (STATE ENDED, PARTY_ENDED) before finalize records it in
+   * Postgres (002 §9), and the host's Home loads in that gap. A party that has ended live is
+   * never listed as open.
+   */
+  @Test
+  void aPartyEndedLiveButNotYetRecordedIsNotOpen() {
+    String asha = api.login(ASHA);
+    Api.Party stillOpen = api.create(asha, 5, null);
+    Api.Party ending = api.create(asha, 5, "bbb");
+    redis.opsForHash().put("party:{" + ending.id() + "}:state", "status", "ENDED");
+
+    JsonNode body = api.get("/v1/me/parties", asha).body();
+    assertThat(body.get("open")).hasSize(1);
+    assertThat(body.get("open").get(0).get("partyId").asText())
+        .isEqualTo(Long.toString(stillOpen.id()));
+    // Never recorded within the wait: in neither list rather than wrongly open.
+    assertThat(body.get("recent")).isEmpty();
+  }
+
+  /** §9a: when finalize lands within the wait, the same response lists it as recently ended. */
+  @Test
+  void aPartyEndedLiveIsRecentOnceFinalizeLandsWithinTheWait() throws Exception {
+    String asha = api.login(ASHA);
+    String kabir = api.login(KABIR);
+    Api.Party ending = api.create(asha, 5, "bbb");
+    api.join(asha, ending, "host");
+    api.join(kabir, ending, "d");
+    redis.opsForHash().put("party:{" + ending.id() + "}:state", "status", "ENDED");
+
+    java.util.concurrent.CompletableFuture<Void> finalize =
+        java.util.concurrent.CompletableFuture.runAsync(
+            () -> {
+              try {
+                Thread.sleep(100);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+              api.post("/internal/parties/" + ending.id() + "/finalize", null,
+                  Map.of("reason", "HOST_ENDED", "peakParticipants", 2, "participants", List.of()));
+            });
+
+    JsonNode body = api.get("/v1/me/parties", asha).body();
+    finalize.get();
+    assertThat(body.get("open")).isEmpty();
+    assertThat(body.get("recent")).hasSize(1);
+    assertThat(body.get("recent").get(0).get("partyId").asText())
+        .isEqualTo(Long.toString(ending.id()));
+    assertThat(body.get("recent").get(0).get("endReason").asText()).isEqualTo("HOST_ENDED");
+    assertThat(body.get("feedbackDue")).hasSize(1);
+  }
+
   @Test
   void recentIsCappedAt10WithinSevenDays() {
     String asha = api.login(ASHA);

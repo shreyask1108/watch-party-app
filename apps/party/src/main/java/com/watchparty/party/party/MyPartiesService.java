@@ -22,6 +22,13 @@ public class MyPartiesService {
   private static final Logger log = LoggerFactory.getLogger(MyPartiesService.class);
   static final Duration RECENT_WINDOW = Duration.ofDays(7);
   static final int RECENT_LIMIT = 10;
+  /**
+   * How long a response waits for finalize to record a party that has already ended live (§9a).
+   * Realtime announces the end first and finalizes right after (002 §9), typically within
+   * milliseconds, so this bounds a rare wait rather than adding one.
+   */
+  static final Duration FINALIZE_WAIT = Duration.ofMillis(500);
+  private static final long FINALIZE_POLL_MS = 20;
 
   private final PartyRepository parties;
   private final ParticipantRepository participants;
@@ -81,8 +88,18 @@ public class MyPartiesService {
       List<Open> open, int createdToday, List<Recent> recent, List<FeedbackDue> feedbackDue) {}
 
   public MyParties list(String userId) {
+    // A party that has ended live is never open, even before finalize records it (§9a). If one
+    // is found, give finalize a moment so the same response lists it under recent instead.
+    List<Open> listed = parties.openForHost(userId).stream().map(this::open).toList();
+    List<Open> open = listed.stream().filter(o -> !LiveView.ENDED.equals(o.status())).toList();
+    if (open.size() < listed.size()) {
+      awaitRecorded(
+          listed.stream()
+              .filter(o -> LiveView.ENDED.equals(o.status()))
+              .map(o -> Long.parseLong(o.partyId()))
+              .toList());
+    }
     Instant now = clock.instant();
-    List<Open> open = parties.openForHost(userId).stream().map(this::open).toList();
     List<PartyRow> ended =
         parties.recentlyEndedForHost(userId, now.minus(RECENT_WINDOW), RECENT_LIMIT);
     Set<Long> rated = participants.ratedBy(userId, ended.stream().map(PartyRow::id).toList());
@@ -113,6 +130,23 @@ public class MyPartiesService {
             .toList();
     int createdToday = parties.countCreatedSince(userId, PartyRules.startOfToday(now));
     return new MyParties(open, createdToday, recent, feedbackDue);
+  }
+
+  /** Polls until Postgres records every party in {@code ids} as ended, or FINALIZE_WAIT passes. */
+  private void awaitRecorded(List<Long> ids) {
+    long deadline = System.nanoTime() + FINALIZE_WAIT.toNanos();
+    while (parties.countStillOpen(ids) > 0) {
+      if (System.nanoTime() >= deadline) {
+        log.info("finalize not recorded within {} for parties {}", FINALIZE_WAIT, ids);
+        return;
+      }
+      try {
+        Thread.sleep(FINALIZE_POLL_MS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+    }
   }
 
   private static Instant feedbackClosesAt(PartyRow row) {
