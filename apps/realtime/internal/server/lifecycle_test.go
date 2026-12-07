@@ -11,6 +11,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/events"
+	"github.com/shreyask1108/watch-party-app/apps/realtime/internal/store"
 	protocol "github.com/shreyask1108/watch-party-app/packages/protocol/go"
 )
 
@@ -509,5 +510,101 @@ func TestIdleEmptiedPartyIsIdle(t *testing.T) {
 	eventually(t, "finalize", func() bool { return len(p.finalized(n)) == 1 })
 	if f := p.finalized(n); f[0].reason != protocol.EndReasonIdle {
 		t.Fatalf("finalize = %+v", f[0])
+	}
+}
+
+// ttl is the remaining expiry of party:{pid}:<suffix>.
+func (p *party) ttl(suffix string) time.Duration {
+	p.t.Helper()
+	d, err := p.rdb.TTL(context.Background(), "party:{"+p.pid+"}:"+suffix).Result()
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return d
+}
+
+// roundTrip waits until the socket has handled everything sent before it:
+// one socket's messages are handled in order.
+func (c *client) roundTrip() {
+	c.t.Helper()
+	c.send(protocol.PingMessage{Type: protocol.TypePing, T1: 1})
+	for {
+		typ, data, err := c.read(5 * time.Second)
+		if err != nil {
+			c.t.Fatalf("waiting for PONG: %v", err)
+		}
+		if typ == protocol.TypePong {
+			return
+		}
+		_ = data
+	}
+}
+
+// Plan 012, 002 §7.1: a heartbeat after the end writes nothing, so the
+// heartbeats key keeps the 1h expiry set at the end.
+func TestHeartbeatAfterEndKeepsExpiry(t *testing.T) {
+	n := startNode(t)
+	p := seedParty(t, newRedis(t), "u_asha", withContent("bbb", 600_000))
+	host, _ := n.connect(t, p.join("u_asha", "d1"))
+	guest, _ := n.connect(t, p.join("u_kabir", "d1"))
+	host.send(protocol.EndPartyMessage{Type: protocol.TypeEndParty})
+	host.expectEnded(protocol.EndReasonHostEnded)
+	guest.expectEnded(protocol.EndReasonHostEnded)
+	ctx := context.Background()
+	beat, _ := p.rdb.HGet(ctx, "party:{"+p.pid+"}:heartbeats", "u_kabir").Result()
+
+	time.Sleep(5 * time.Millisecond)
+	guest.send(protocol.HeartbeatMessage{Type: protocol.TypeHeartbeat, State: protocol.HeartbeatStatePaused})
+	guest.roundTrip()
+
+	if d := p.ttl("heartbeats"); d <= 0 || d > store.EndedTTL {
+		t.Fatalf("heartbeats TTL = %v, want within %v", d, store.EndedTTL)
+	}
+	if now, _ := p.rdb.HGet(ctx, "party:{"+p.pid+"}:heartbeats", "u_kabir").Result(); now != beat {
+		t.Fatalf("heartbeat written after the end: %s → %s", beat, now)
+	}
+}
+
+// Plan 012, 002 §9 step 5: after the end, no chat, reaction, heartbeat or
+// late connect extends any party key past the 1h expiry end_party.lua set.
+func TestEndedPartyKeysExpireWithinAnHour(t *testing.T) {
+	n := startNode(t)
+	p := seedParty(t, newRedis(t), "u_asha", withContent("bbb", 600_000))
+	host, _ := n.connect(t, p.join("u_asha", "d1"))
+	guestId := "u" + p.pid + "_kabir" // chat limits are per user across parties
+	guest, _ := n.connect(t, p.join(guestId, "d1"))
+	n.connect(t, p.join("u_meera", "d1"))
+	late := p.join("u_dev", "d1") // ticket issued before the end
+
+	// Make every party key exist: watched (a PLAYING heartbeat), chat, kicked.
+	host.send(cmd(protocol.CommandActionPlay, 1, nil))
+	eventually(t, "playing", func() bool { return p.state()["status"] == "PLAYING" })
+	time.Sleep(20 * time.Millisecond)
+	guest.send(protocol.HeartbeatMessage{Type: protocol.TypeHeartbeat, State: protocol.HeartbeatStatePlaying})
+	guest.send(chat("before", "hello"))
+	host.send(protocol.KickMessage{Type: protocol.TypeKick, UserId: "u_meera"})
+	ctx := context.Background()
+	eventually(t, "keys", func() bool {
+		w, _ := p.rdb.HGet(ctx, "party:{"+p.pid+"}:watched", guestId).Int64()
+		c, _ := p.rdb.LLen(ctx, "party:{"+p.pid+"}:chat").Result()
+		k, _ := p.rdb.SCard(ctx, "party:{"+p.pid+"}:kicked").Result()
+		return w > 0 && c == 1 && k == 1
+	})
+
+	host.send(protocol.EndPartyMessage{Type: protocol.TypeEndParty})
+	eventually(t, "ended", func() bool { return p.state()["status"] == "ENDED" })
+
+	guest.send(chat("late", "still here?"))
+	guest.send(protocol.ReactionMessage{Type: protocol.TypeReaction, Reaction: protocol.ReactionHeart})
+	guest.send(protocol.HeartbeatMessage{Type: protocol.TypeHeartbeat, State: protocol.HeartbeatStatePaused})
+	guest.roundTrip()
+	lateConn := n.dial(t, late)
+	_, _, _ = lateConn.read(2 * time.Second) // closed, or (before the fix) SNAPSHOT
+	time.Sleep(100 * time.Millisecond)
+
+	for _, k := range []string{"state", "members", "profiles", "watched", "heartbeats", "chat", "kicked"} {
+		if d := p.ttl(k); d <= 0 || d > store.EndedTTL {
+			t.Errorf("%s TTL = %v, want within %v", k, d, store.EndedTTL)
+		}
 	}
 }

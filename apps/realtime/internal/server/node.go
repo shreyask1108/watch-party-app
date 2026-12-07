@@ -328,6 +328,11 @@ func (n *Node) ServeWS(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrNotMember):
 		_ = ws.Close(closeNotMember, "not a member")
 		return
+	case errors.Is(err, store.ErrPartyEnded):
+		// As for a missing party (002 §2 step 4): the client's reconnect
+		// then gets 410 PARTY_ENDED and routes home.
+		_ = ws.Close(closeNotMember, "party ended")
+		return
 	case errors.Is(err, store.ErrDeviceMismatch):
 		_ = ws.Close(closeDeviceMismatch, "seat held by another device")
 		return

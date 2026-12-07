@@ -65,29 +65,29 @@ the end should not produce a `REACTIONS` frame or a `reactions` event.
 
 ## In scope
 
-- [ ] `connect.lua`: after the existing "state exists" check, read
+- [x] `connect.lua`: after the existing "state exists" check, read
       `status`; if `ENDED`, return `{'ENDED'}` before any write.
       `Store.Connect` maps `ENDED` to a new `ErrPartyEnded`; `ServeWS`
       closes `4403` ("party ended") for it, as it does for `ErrNotMember`.
       The Go side runs no `ZREM`/`ZADD` for it
-- [ ] `chat.lua`: add `party:{pid}:state` as `KEYS[5]` (same `{pid}` slot
+- [x] `chat.lua`: add `party:{pid}:state` as `KEYS[5]` (same `{pid}` slot
       as the other four). Before the membership check: missing state or
       `status = ENDED` → return `'PARTY_ENDED'`. `Store.AppendChat` maps it
       to `ErrPartyEnded`; `handleChat` sends `ERROR PARTY_ENDED` with
       `ref = clientMsgId`
-- [ ] `handleChat`: refuse up front if the socket is marked
+- [x] `handleChat`: refuse up front if the socket is marked
       `endingPartyEnded`
-- [ ] `handleReaction`: refuse with `ERROR PARTY_ENDED` if the socket is
+- [x] `handleReaction`: refuse with `ERROR PARTY_ENDED` if the socket is
       marked `endingPartyEnded`, before validation and the rate limit
-- [ ] `heartbeat.lua`: before any write, missing state or
+- [x] `heartbeat.lua`: before any write, missing state or
       `status = ENDED` → return `{'ENDED'}`. The Go caller does nothing
       more for it: no reply, no `ZREM`/`ZADD`, no `drift_sample`
-- [ ] `end_party.lua`: **no behaviour change.** It already sets `EndedTTL`
+- [x] `end_party.lua`: **no behaviour change.** It already sets `EndedTTL`
       on all seven party keys it is given (state, members, profiles,
       watched, heartbeats, chat, kicked). Update its header comment to say
       that no script may write a party key after `ENDED`, so the expiry it
       sets is final. The test below pins it
-- [ ] Spec text in the same PR, committed before the code (see "Spec
+- [x] Spec text in the same PR, committed before the code (see "Spec
       changes")
 
 ## Out of scope

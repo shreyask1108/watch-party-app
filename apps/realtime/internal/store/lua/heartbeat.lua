@@ -7,8 +7,13 @@
 -- KEYS[4] party:{pid}:watched  KEYS[5] party:{pid}:heartbeats
 -- ARGV[1] user_id  ARGV[2] device_id  ARGV[3] credit ms  ARGV[4] TTL seconds
 -- ARGV[5] now (server epoch ms)
--- Returns {'RESTORED', member value, profile JSON, host_user_id} | {'OK'} | {'NOT_MEMBER'}.
+-- Returns {'RESTORED', member value, profile JSON, host_user_id} | {'OK'} |
+-- {'NOT_MEMBER'} | {'ENDED'}.
+-- An ended (or expired) party takes no write, so the heartbeats key keeps the
+-- 1h expiry end_party.lua set (plan 012, 002 §7.1).
 local uid, device = ARGV[1], ARGV[2]
+local status = redis.call('HGET', KEYS[1], 'status')
+if not status or status == 'ENDED' then return {'ENDED'} end
 local current = redis.call('HGET', KEYS[2], uid)
 if not current then return {'NOT_MEMBER'} end
 local d, presence, label = string.match(current, '^([^|]*)|([^|]*)|?(.*)$')

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -447,5 +448,85 @@ func TestSnowflakeLeasesAreDistinct(t *testing.T) {
 			t.Fatalf("worker %d leased twice", l.Worker)
 		}
 		seen[l.Worker] = true
+	}
+}
+
+// endWithChat connects the host and a guest, posts one message so the chat
+// list exists, then ends the party. Both have consumed STATE and PARTY_ENDED.
+func endWithChat(t *testing.T, n *testNode) (*party, *client, *client) {
+	t.Helper()
+	p := seedParty(t, newRedis(t), p0host, withContent("bbb", 600_000))
+	host, _ := n.connect(t, p.join(p0host, "d"))
+	guest, _ := n.connect(t, p.join(p.uid("kabir"), "d"))
+	guest.send(chat("before", "hello"))
+	host.nextChat()
+	guest.nextChat()
+	host.send(protocol.EndPartyMessage{Type: protocol.TypeEndParty})
+	host.expectEnded(protocol.EndReasonHostEnded)
+	guest.expectEnded(protocol.EndReasonHostEnded)
+	return p, host, guest
+}
+
+// Plan 012, 002 §5 step 0: chat is refused once the party is ENDED,
+// including in the 10s close window.
+func TestChatRefusedAfterEnd(t *testing.T) {
+	n := startNode(t)
+	p, host, guest := endWithChat(t, n)
+	ctx := context.Background()
+	before, _ := p.rdb.LLen(ctx, "party:{"+p.pid+"}:chat").Result()
+
+	guest.send(chat("late", "still here?"))
+	e := guest.nextError()
+	if e.Code != protocol.ErrorPartyEnded || e.Ref == nil || *e.Ref != "late" {
+		t.Fatalf("error = %+v", e)
+	}
+	host.expectQuiet(300 * time.Millisecond)
+	if after, _ := p.rdb.LLen(ctx, "party:{"+p.pid+"}:chat").Result(); after != before {
+		t.Fatalf("chat list grew from %d to %d after the end", before, after)
+	}
+	if d := p.ttl("chat"); d <= 0 || d > store.EndedTTL {
+		t.Fatalf("chat TTL = %v, want within %v", d, store.EndedTTL)
+	}
+	if got := len(p.events(n, "chat_sent")); got != 1 {
+		t.Fatalf("chat_sent events = %d, want 1 (the one before the end)", got)
+	}
+}
+
+// Plan 012: chat.lua itself refuses an ended party, for a node that hasn't
+// delivered PARTY_ENDED to the sender's socket yet.
+func TestChatScriptRefusesEndedParty(t *testing.T) {
+	n := startNode(t)
+	p, _, _ := endWithChat(t, n)
+	ctx := context.Background()
+	before, _ := p.rdb.LLen(ctx, "party:{"+p.pid+"}:chat").Result()
+
+	msg := protocol.ChatMessage{
+		MsgId: n.cfg.Ids.Next(), ClientMsgId: "raced", UserId: p.uid("kabir"),
+		DisplayName: "Kabir", Text: "raced the end", ServerTs: n.now(),
+	}
+	err := n.store.AppendChat(ctx, p.pid, msg, envelope(nil, protocol.ChatBroadcastMessage{Type: protocol.TypeChat, ChatMessage: msg}))
+	if !errors.Is(err, store.ErrPartyEnded) {
+		t.Fatalf("AppendChat on an ended party: err = %v, want ErrPartyEnded", err)
+	}
+	if after, _ := p.rdb.LLen(ctx, "party:{"+p.pid+"}:chat").Result(); after != before {
+		t.Fatalf("chat list grew from %d to %d", before, after)
+	}
+	if d := p.ttl("chat"); d <= 0 || d > store.EndedTTL {
+		t.Fatalf("chat TTL = %v, want within %v", d, store.EndedTTL)
+	}
+}
+
+// Plan 012, 002 §6: reactions are refused once the party is ENDED.
+func TestReactionRefusedAfterEnd(t *testing.T) {
+	n := startNode(t)
+	p, host, guest := endWithChat(t, n)
+
+	guest.send(protocol.ReactionMessage{Type: protocol.TypeReaction, Reaction: protocol.ReactionHeart})
+	if e := guest.nextError(); e.Code != protocol.ErrorPartyEnded {
+		t.Fatalf("error = %+v", e)
+	}
+	host.expectQuiet(600 * time.Millisecond) // longer than one 400ms window
+	if got := len(p.events(n, "reactions")); got != 0 {
+		t.Fatalf("reactions events = %d after the end", got)
 	}
 }

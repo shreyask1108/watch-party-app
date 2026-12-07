@@ -64,7 +64,8 @@ end
 
 redis.call('HSET', state, 'status', 'ENDED', 'end_reason', reason)
 redis.call('HINCRBY', state, 'seq', 1)
--- Leave keys to TTL, shortened (§9 step 5).
+-- Leave keys to TTL, shortened (§9 step 5). This expiry is final: once status
+-- is ENDED, connect.lua, chat.lua and heartbeat.lua write nothing (plan 012).
 for _, k in ipairs(KEYS) do redis.call('EXPIRE', k, ARGV[4]) end
 
 local out = redis.call('HGETALL', state)

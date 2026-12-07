@@ -195,3 +195,33 @@ func TestNotReadyWithoutRedis(t *testing.T) {
 		t.Fatal("Ready() = nil with Redis unreachable")
 	}
 }
+
+// Plan 012, 002 §2 step 4: a ticket issued before the end can't connect
+// after it. The close is 4403, as for a missing party, and nothing is
+// written, so the 1h expiry set at the end stays final (§9 step 5).
+func TestTicketIssuedBeforeEndCannotConnectAfter(t *testing.T) {
+	n := startNode(t)
+	p := seedParty(t, newRedis(t), "u_asha", withContent("bbb", 600_000))
+	host, _ := n.connect(t, p.join("u_asha", "d1"))
+	ticket := p.join("u_kabir", "d1") // seat claimed and ticket issued, never connected
+
+	host.send(protocol.EndPartyMessage{Type: protocol.TypeEndParty})
+	host.expectEnded(protocol.EndReasonHostEnded)
+
+	late := n.dial(t, ticket)
+	late.expectClosed(closeNotMember)
+
+	if m := p.member("u_kabir"); m != "d1|JOINING|" {
+		t.Fatalf("member written after the end: %q", m)
+	}
+	ctx := context.Background()
+	if ok, _ := p.rdb.HExists(ctx, "party:{"+p.pid+"}:profiles", "u_kabir").Result(); ok {
+		t.Fatal("profile written after the end")
+	}
+	if d := p.ttl("profiles"); d <= 0 || d > store.EndedTTL {
+		t.Fatalf("profiles TTL = %v, want within %v", d, store.EndedTTL)
+	}
+	if _, err := p.rdb.ZScore(ctx, "heartbeats", p.pid+":u_kabir").Result(); err != redis.Nil {
+		t.Fatalf("heartbeats entry written after the end (err %v)", err)
+	}
+}
