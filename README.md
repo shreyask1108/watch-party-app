@@ -9,6 +9,16 @@ This project is built using **spec-driven development** — see
 technical spec → implementation plan → code, in that order, each step
 approved before the next begins.
 
+## Design docs
+
+Summaries of the approved specs, readable in one sitting. The specs stay
+the source of truth; each doc links to the spec sections it summarises.
+
+- [`docs/hld.md`](docs/hld.md) — high-level design: scope, components,
+  data stores, key decisions, failure and scaling
+- [`docs/lld.md`](docs/lld.md) — low-level design: sequence diagrams for
+  the main flows, the sync model, data model, API surface, analytics
+
 ## Run locally
 
 Requires Docker. One command:
