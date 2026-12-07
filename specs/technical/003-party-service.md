@@ -465,7 +465,13 @@ participants are unaffected.
 ```
 
 - `open`: `host_user_id = me AND ended_at IS NULL`, newest first. Uses the
-  existing `parties_host_active` index. At most 3 by the host limit
+  existing `parties_host_active` index. At most 3 by the host limit. A party
+  whose live state (Redis) is already `ENDED` is never in `open`: realtime
+  announces an end before finalize records it (002 §9), and Home loads in
+  that gap. When the response finds such a party, it waits up to 500ms for
+  finalize to record the end, then reads `recent` and `feedbackDue`, so the
+  party appears there in the same response. If the end isn't recorded within
+  the wait, the party is in neither list until it is
 - `participantCount` read live from Redis (`HLEN party:{pid}:members`);
   if Redis is unavailable, return the list with `participantCount: null`
   rather than failing the whole response
@@ -654,6 +660,7 @@ contract: clients switch on `code`, never on HTTP status or message text.
 | feedback upsert | two submissions → one row, latest values |
 | no PII | schema inspection: no email/phone/name columns |
 | my parties | host with 2 open + 1 ended sees 2 in `open`, 1 in `recent`; another user's parties never appear (AC-16) |
+| my parties, end not yet recorded | a party `ENDED` in Redis with `ended_at` still null is not in `open`; if finalize records it within the wait, the same response has it in `recent` and `feedbackDue`, else in neither |
 | my parties, Redis down | list returned with `participantCount: null` |
 | leave | participant leaves full party → seat freed → new user admitted (AC-17) |
 | host leave | `409 HOST_CANNOT_LEAVE` |

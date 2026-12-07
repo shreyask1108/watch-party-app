@@ -81,6 +81,17 @@ public class PartyRepository {
         .list();
   }
 
+  /** How many of {@code ids} Postgres still has open ({@code ended_at IS NULL}); §9a's wait. */
+  public int countStillOpen(List<Long> ids) {
+    if (ids.isEmpty()) {
+      return 0;
+    }
+    return db.sql("SELECT count(*) FROM parties WHERE ended_at IS NULL AND id = ANY(?)")
+        .param(ids.toArray(new Long[0]))
+        .query(Integer.class)
+        .single();
+  }
+
   public List<PartyRow> recentlyEndedForHost(String hostUserId, Instant since, int limit) {
     return db.sql(
             "SELECT " + COLUMNS + " FROM parties WHERE host_user_id = ? AND ended_at >= ?"
