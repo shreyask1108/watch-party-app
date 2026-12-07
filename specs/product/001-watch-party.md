@@ -230,7 +230,7 @@ These are visible only to admins (FR-11).
 | Attributed conversions | Non-subscriber participants who subscribe within 24h / 7d / 30d, **measured against a holdout** |
 | Participants per party | p50 and p90 |
 | Watch duration | Server-derived from heartbeats, resilient to abrupt exits |
-| Completion rate | Parties ending in `COMPLETED` vs other reasons |
+| Completion rate | Parties whose title played to the end ÷ parties that selected a title (`004-analytics.md` §9) |
 
 ### Secondary
 | Metric | Why |

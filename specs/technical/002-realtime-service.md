@@ -363,7 +363,7 @@ the sweeper removes a `heartbeats` entry only if its score is unchanged.
 ```
 ZADD seat:reconnect (now + 60000) "{pid}:{user_id}"     -- before, outside Lua
 members[user_id].status = RECONNECTING
-PUBLISH PRESENCE RECONNECTING
+PUBLISH PRESENCE UPDATED   -- participant.presence = RECONNECTING
 ```
 Reconnect within 60s → removed from the set, seat kept. Expiry → seat
 released, `PRESENCE LEFT`.
@@ -451,7 +451,8 @@ Sweeper lag (`now − oldest overdue score`) is exported as a metric; alert at
 Lua `end_party.lua`: status → `ENDED`, `end_reason` set, `seq++` (party keys
 only). One script for every end; its mode is `HOST_ENDED` (host check),
 `HOST_TIMEOUT` or `IDLE`, and the sweeper modes do their §8 re-checks
-inside it. Then `ZREM` the party from all timer sets, as separate commands,
+inside it. The `IDLE` mode, run by the idle sweeper (§8), sets `end_reason`
+to `ABANDONED` if nobody ever entered the party, else `IDLE`. Then `ZREM` the party from all timer sets, as separate commands,
 and:
 1. `PUBLISH STATE`, then `PARTY_ENDED { reason }`
 2. Keep sockets open 10s (feedback may be submitted), then close `1000`.
@@ -466,7 +467,8 @@ and:
 5. Leave Redis keys to TTL (shortened to 1h: state, members, profiles,
    watched, heartbeats, chat, kicked)
 
-Reasons: `HOST_ENDED`, `HOST_TIMEOUT`, `IDLE`, `ABANDONED`.
+Reasons: `HOST_ENDED` (host), `HOST_TIMEOUT` (grace sweeper), `IDLE` and
+`ABANDONED` (idle sweeper).
 
 ## 10. Hand-off
 
